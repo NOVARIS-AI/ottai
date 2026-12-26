@@ -18,6 +18,15 @@ Run it from the folder you want to work on.
 | Grok | `OTTAI_PROVIDER=xai`, `XAI_API_KEY` |
 | OpenRouter | `OTTAI_PROVIDER=openrouter`, `OPENROUTER_API_KEY`, `OTTAI_MODEL` |
 
+## Run on GitHub Actions
+
+1. Settings → Secrets and variables → Actions: add `ANTHROPIC_API_KEY`, `XAI_API_KEY` or `OPENROUTER_API_KEY`.
+2. Actions → Run Ottai → Run workflow, and type a task.
+
+File changes are pushed to a new `ottai/run-<id>` branch.
+`--yes` approves every action without asking, and the agent could reach the API key,
+so use tasks and repos you trust and set a spending limit on the key.
+
 ## Agents and skills
 
 `python3 install.py` installs from [agency-agents](https://github.com/msitarzewski/agency-agents)

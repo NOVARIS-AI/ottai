@@ -58,7 +58,7 @@ TOOLS = READ_TOOLS + [
     if PROVIDER == "anthropic" else tool("web_search", "Search the web.", "query"),
 ]
 
-state = {"plan": False, "always": set(), "config": {}, "mcp": {}, "undo": [], "sandbox": False, "role": ""}
+state = {"plan": False, "always": set(), "config": {}, "mcp": {}, "undo": [], "sandbox": False, "role": "", "yes": False}
 ask_lock = threading.Lock()
 
 
@@ -109,6 +109,9 @@ def allowed(name, detail):
 
 
 def ask(name, detail):
+    if state["yes"]:  # unattended: approve actions, never sensitive reads
+        ui.show(name, detail)
+        return name != "read_sensitive"
     if name in state["always"]:
         ui.show(name, detail)
         return True
@@ -204,7 +207,7 @@ def run_tool(client, name, args):
         command = args["command"]
         if state["sandbox"]:
             command = extras.sandboxed(command, CWD)
-        r = subprocess.run(command, shell=not state["sandbox"], capture_output=True, text=True,
+        r = subprocess.run(command, shell=not state["sandbox"], env=background.clean_env(), capture_output=True, text=True,
                            errors="replace", timeout=120)
         return f"exit {r.returncode}\n{r.stdout}{r.stderr}"[-20_000:]
     raise ValueError(f"Unknown tool: {name}")
@@ -287,9 +290,12 @@ def turn(client, messages, prompt):
     except (KeyboardInterrupt, EOFError):
         del messages[start:]
         print("\n[stopped; file changes already made are kept]")
+        return False
     except Exception as e:
         del messages[start:]
         print(f"\nError: {e}")
+        return False
+    return True
 
 
 def main():
@@ -299,14 +305,15 @@ def main():
     args = sys.argv[1:]
     flags = args[:args.index("-p")] if "-p" in args else args
     state["sandbox"] = "--sandbox" in flags
+    state["yes"] = "--yes" in flags
     state["config"] = extras.load_config()
     state["mcp_tools"], state["mcp"] = extras.connect_mcp(state["config"])
     messages = []
     if "--continue" in args and SESSION.exists():
         messages = json.loads(SESSION.read_text())
     if "-p" in args:  # one-shot mode
-        turn(client, messages, " ".join(args[args.index("-p") + 1:]))
-        return
+        ok = turn(client, messages, " ".join(args[args.index("-p") + 1:]))
+        sys.exit(0 if ok else 1)
     print(f"Ottai ({MODEL}). /help for commands.")
     while True:
         try:

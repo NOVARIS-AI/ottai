@@ -1,0 +1,67 @@
+name: Run Ottai
+on:
+  workflow_dispatch:
+    inputs:
+      prompt:
+        description: What should Ottai do?
+        required: true
+      provider:
+        type: choice
+        options: [anthropic, xai, openrouter]
+        default: anthropic
+      model:
+        description: Model ID (required for openrouter)
+        required: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Run Ottai
+        env:
+          PROMPT: ${{ inputs.prompt }}
+          OTTAI_PROVIDER: ${{ inputs.provider }}
+          OTTAI_MODEL: ${{ inputs.model }}
+          ANTHROPIC_API_KEY: ${{ inputs.provider == 'anthropic' && secrets.ANTHROPIC_API_KEY || '' }}
+          XAI_API_KEY: ${{ inputs.provider == 'xai' && secrets.XAI_API_KEY || '' }}
+          OPENROUTER_API_KEY: ${{ inputs.provider == 'openrouter' && secrets.OPENROUTER_API_KEY || '' }}
+        run: python3 ottai.py --yes -p "$PROMPT"
+      - name: Collect changes
+        run: |
+          git add -A
+          git diff --cached --binary > "$RUNNER_TEMP/changes.patch"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: changes
+          path: ${{ runner.temp }}/changes.patch
+
+  push:
+    needs: run
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: changes
+          path: ${{ runner.temp }}
+      - name: Push changes to a new branch
+        run: |
+          [ -s "$RUNNER_TEMP/changes.patch" ] || { echo "No changes."; exit 0; }
+          git apply --index "$RUNNER_TEMP/changes.patch"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "ottai/run-$GITHUB_RUN_ID"
+          git commit -m "Changes from Ottai run $GITHUB_RUN_ID"
+          git push origin HEAD

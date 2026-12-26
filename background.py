@@ -8,9 +8,15 @@ import tempfile
 tasks = {}
 
 
+def clean_env():
+    """Environment for shell commands, without the model API keys."""
+    hidden = ("ANTHROPIC_API_KEY", "XAI_API_KEY", "OPENROUTER_API_KEY")
+    return {k: v for k, v in os.environ.items() if k not in hidden}
+
+
 def start(command, shell):
     log = tempfile.NamedTemporaryFile(prefix="ottai-", suffix=".log", delete=False)
-    proc = subprocess.Popen(command, shell=shell, stdout=log, stderr=subprocess.STDOUT,
+    proc = subprocess.Popen(command, shell=shell, env=clean_env(), stdout=log, stderr=subprocess.STDOUT,
                             stdin=subprocess.DEVNULL, start_new_session=True)
     task_id = str(len(tasks) + 1)
     tasks[task_id] = (proc, log.name, command)
