@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.ottai/
+.ottai_session.json
+.env
+*.zip

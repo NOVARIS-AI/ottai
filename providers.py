@@ -1,0 +1,132 @@
+"""Grok (xAI) and OpenRouter, wrapped to look like the Anthropic client."""
+import contextlib
+import json
+import os
+import urllib.error
+import urllib.request
+from types import SimpleNamespace as NS
+
+PROVIDERS = {  # name: (base URL, key variable, default model)
+    "xai": (os.getenv("XAI_BASE_URL", "https://api.grok.com/v1"), "XAI_API_KEY", "grok-4.7"),
+    "openrouter": ("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", ""),
+}
+
+
+def to_openai(system, messages):
+    out = [{"role": "system", "content": system}]
+    for message in messages:
+        role, content = message["role"], message["content"]
+        if isinstance(content, str):
+            out.append({"role": role, "content": content})
+            continue
+        parts, calls = [], []
+        for block in content:
+            kind = block["type"]
+            if kind == "text":
+                parts.append({"type": "text", "text": block["text"]})
+            elif kind == "image":
+                src = block["source"]
+                parts.append({"type": "image_url", "image_url": {
+                    "url": f"data:{src['media_type']};base64,{src['data']}"}})
+            elif kind == "tool_use":
+                calls.append({"id": block["id"], "type": "function", "function": {
+                    "name": block["name"], "arguments": json.dumps(block["input"])}})
+            elif kind == "tool_result":
+                out.append({"role": "tool", "tool_call_id": block["tool_use_id"],
+                            "content": str(block["content"])})
+        if role == "assistant":
+            item = {"role": role, "content": "".join(p["text"] for p in parts) or None}
+            if calls:
+                item["tool_calls"] = calls
+            out.append(item)
+        elif parts:
+            out.append({"role": role, "content": parts})
+    return out
+
+
+class Client:
+    def __init__(self, name):
+        self.name = name
+        self.url, variable, _ = PROVIDERS[name]
+        self.key = os.environ[variable]
+        self.messages = self
+
+    def post(self, path, body):
+        request = urllib.request.Request(
+            f"{self.url}/{path}", json.dumps(body).encode(),
+            {"Authorization": f"Bearer {self.key}", "Content-Type": "application/json",
+             "User-Agent": "Ottai"})
+        try:
+            return urllib.request.urlopen(request, timeout=600)
+        except urllib.error.HTTPError as e:
+            raise RuntimeError(f"{e.code}: {e.read().decode('utf-8', 'replace')[:500]}")
+
+    def search(self, model, query):
+        ask = [{"role": "user", "content": f"Search the web and answer with source URLs: {query}"}]
+        if self.name == "xai":
+            with self.post("responses", {"model": model, "input": ask, "tools": [{"type": "web_search"}]}) as r:
+                data = json.load(r)
+            return "\n".join(c["text"] for item in data.get("output", []) if item.get("type") == "message"
+                             for c in item.get("content", []) if c.get("type") == "output_text") or "No results."
+        with self.post("chat/completions", {"model": model, "messages": ask,
+                                            "tools": [{"type": "openrouter:web_search"}]}) as r:
+            data = json.load(r)
+        return data["choices"][0]["message"].get("content") or "No results."
+
+    def request_body(self, model, max_tokens, system, tools, messages):
+        return {"model": model, "max_tokens": max_tokens, "messages": to_openai(system, messages),
+                "tools": [{"type": "function", "function": {
+                    "name": t["name"], "description": t["description"], "parameters": t["input_schema"]}}
+                    for t in tools if "input_schema" in t]}
+
+    def create(self, **kwargs):
+        with self.stream(**kwargs) as stream:
+            list(stream.text_stream)
+            return stream.get_final_message()
+
+    @contextlib.contextmanager
+    def stream(self, **kwargs):
+        body = {**self.request_body(**kwargs), "stream": True, "stream_options": {"include_usage": True}}
+        with self.post("chat/completions", body) as response:
+            text, calls, meta = [], {}, {"stop": None, "tokens": 0}
+
+            def chunks():
+                for raw in response:
+                    line = raw.decode("utf-8", "replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    payload = line[5:].strip()
+                    if payload == "[DONE]":
+                        return
+                    data = json.loads(payload)
+                    if data.get("error"):
+                        raise RuntimeError(str(data["error"])[:500])
+                    if data.get("usage"):
+                        meta["tokens"] = data["usage"].get("prompt_tokens", 0)
+                    for choice in data.get("choices") or []:
+                        meta["stop"] = choice.get("finish_reason") or meta["stop"]
+                        delta = choice.get("delta") or {}
+                        for c in delta.get("tool_calls") or []:
+                            call = calls.setdefault(c.get("index", 0), {"id": "", "name": "", "args": ""})
+                            function = c.get("function") or {}
+                            call["id"] = c.get("id") or call["id"]
+                            call["name"] = function.get("name") or call["name"]
+                            call["args"] += function.get("arguments") or ""
+                        if delta.get("content"):
+                            text.append(delta["content"])
+                            yield delta["content"]
+
+            def final():
+                if meta["stop"] is None:
+                    raise RuntimeError("The reply stream ended early.")
+                content = [NS(type="text", text="".join(text))] if text else []
+                for c in calls.values():
+                    try:
+                        args = json.loads(c["args"] or "{}")
+                    except json.JSONDecodeError:
+                        args = {}
+                    content.append(NS(type="tool_use", id=c["id"], name=c["name"], input=args))
+                stop = "max_tokens" if meta["stop"] == "length" else "end_turn"
+                return NS(content=content, stop_reason=stop, usage=NS(input_tokens=meta["tokens"]))
+
+            yield NS(text_stream=chunks(), get_final_message=final)
