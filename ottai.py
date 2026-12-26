@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -13,6 +14,7 @@ import anthropic
 
 import background
 import ottai_extras as extras
+import permissions
 import providers
 import ui
 
@@ -20,10 +22,11 @@ PROVIDER = os.getenv("OTTAI_PROVIDER", "anthropic")
 MODEL = os.getenv("OTTAI_MODEL") or (
     providers.PROVIDERS[PROVIDER][2] if PROVIDER != "anthropic" else "claude-sonnet-5-6")
 CWD = Path.cwd().resolve()
-SESSION = CWD / ".ottai_session.json"
+SESSIONS = CWD / ".ottai" / "sessions"
 COMPACT_AT = 120_000  # input tokens
 SKIP = {"node_modules", "venv", "__pycache__"}
 HELP = ("/help  /clear  /compact  /plan  /undo  /commands  /agents  /agent <name>  /tasks  /exit\n"
+        "/init  /model <id>  /usage  /resume [number]\n"
         "@image.png attaches an image. Ctrl+C stops the current task.")
 
 
@@ -40,11 +43,14 @@ def tool(name, description, *params):
 
 
 READ_TOOLS = [
-    tool("read_file", "Read a text file.", "path"),
+    {"name": "read_file", "description": "Read a text file, 2000 lines at a time.",
+     "input_schema": {"type": "object", "required": ["path"], "properties": {
+         "path": {"type": "string"}, "offset": {"type": "integer", "description": "First line, from 1."}}}},
     tool("list_files", "List files matching a glob such as **/*.py.", "pattern"),
     tool("search", "Regex search across files in the working directory.", "pattern"),
 ]
 TOOLS = READ_TOOLS + [
+    tool("todos", "Show your task list for multi-step work. One item per line, starting [ ] or [x].", "items"),
     tool("write_file", "Create or overwrite a file.", "path", "content"),
     tool("edit_file", "Replace one exact, unique snippet in a file.", "path", "old", "new"),
     tool("run_command", "Run a shell command.", "command"),
@@ -58,7 +64,7 @@ TOOLS = READ_TOOLS + [
     if PROVIDER == "anthropic" else tool("web_search", "Search the web.", "query"),
 ]
 
-state = {"plan": False, "always": set(), "config": {}, "mcp": {}, "undo": [], "sandbox": False, "role": "", "yes": False}
+state = {"plan": False, "always": set(), "config": {}, "mcp": {}, "undo": [], "sandbox": False, "role": "", "yes": False, "in": 0, "out": 0}
 ask_lock = threading.Lock()
 
 
@@ -138,21 +144,37 @@ def undo():
 
 
 def use_tool(client, name, args):
+    verdict = permissions.decide(state["config"].get("permissions", {}), name, args)
+    if verdict == "deny":
+        return "Blocked by a permission rule."
     error = extras.run_hooks(state["config"], "pre_tool", name, args)
     if error:
         raise RuntimeError(error)
-    output = run_tool(client, name, args)
+    output = run_tool(client, name, args, verdict == "allow")
     error = extras.run_hooks(state["config"], "post_tool", name, args)
     return f"{output}\n{error}" if error else output
 
 
-def run_tool(client, name, args):
+def run_tool(client, name, args, preapproved=False):
+    def approve(tool_name, detail):
+        if preapproved and not (state["plan"] and tool_name != "web_fetch"):
+            ui.show(tool_name, detail)
+            return True
+        return allowed(tool_name, detail)
+
+    if name == "todos":
+        ui.info(args["items"], style="yellow")
+        return "Shown."
     if name == "read_file":
         path = Path(args["path"]).resolve()
         outside = not path.is_relative_to(CWD) or path.name.startswith(".env")
-        if outside and not allowed("read_sensitive", str(path)):
+        if outside and not preapproved and not allowed("read_sensitive", str(path)):
             return "User denied this action."
-        return path.read_text()[:50_000]
+        first = max(int(args.get("offset") or 1), 1)
+        lines = path.read_text().splitlines(keepends=True)
+        text = "".join(lines[first - 1:first + 1999])[:50_000]
+        shown = first + len(text.splitlines()) - 1
+        return text if shown >= len(lines) else f"{text}\n[{len(lines)} lines; continue at offset {shown + 1}]"
     if name == "list_files":
         return "\n".join(str(p.relative_to(CWD)) for p in project_files(args["pattern"])[:500]) or "No files."
     if name == "search":
@@ -171,12 +193,12 @@ def run_tool(client, name, args):
     if name == "stop_task":
         return background.stop(args["id"])
     if name == "web_fetch":
-        return extras.web_fetch(args["url"]) if allowed(name, args["url"]) else "User denied this action."
+        return extras.web_fetch(args["url"]) if approve(name, args["url"]) else "User denied this action."
     if state["plan"]:
         return "Blocked: plan mode is on."
     if name in state["mcp"]:
         server, remote = state["mcp"][name]
-        if not allowed(name, json.dumps(args)):
+        if not approve(name, json.dumps(args)):
             return "User denied this action."
         return server.call(remote, args)
     if name == "edit_file":
@@ -188,7 +210,7 @@ def run_tool(client, name, args):
         detail = f'{path}\n--- old\n{args["old"]}\n+++ new\n{args["new"]}'
     else:
         detail = "\n".join(args.values())
-    if not allowed(name, detail):
+    if not approve(name, detail):
         return "User denied this action."
     if name == "write_file":
         path = Path(args["path"]).resolve()
@@ -251,6 +273,8 @@ def agent(client, messages, tools, role="", quiet=False):
             spin.stop()
         if not quiet:
             print()
+        state["in"] += reply.usage.input_tokens
+        state["out"] += getattr(reply.usage, "output_tokens", 0)
         if not reply.content:
             return ""
         messages.append({"role": "assistant", "content": [to_dict(b) for b in reply.content]})
@@ -301,7 +325,32 @@ def turn(client, messages, prompt):
     return True
 
 
+def saved_sessions():
+    return sorted(SESSIONS.glob("*.json"), reverse=True)
+
+
+def load(path):
+    messages = json.loads(path.read_text())
+    if PROVIDER == "anthropic":  # drop fields only other providers understand
+        for m in messages:
+            for b in m["content"] if isinstance(m["content"], list) else []:
+                b.pop("extra", None)
+    return messages
+
+
+def new_session():
+    return SESSIONS / f"{time.strftime('%Y%m%d-%H%M%S')}.json"
+
+
+def title(path):
+    first = json.loads(path.read_text())[0]["content"]
+    if not isinstance(first, str):
+        first = next((b["text"] for b in first if b["type"] == "text"), "")
+    return " ".join(first.split())[:60]
+
+
 def main():
+    global MODEL
     if not MODEL:
         sys.exit("Set OTTAI_MODEL to a model ID")
     client = anthropic.Anthropic() if PROVIDER == "anthropic" else providers.Client(PROVIDER)
@@ -312,12 +361,10 @@ def main():
     state["config"] = extras.load_config()
     state["mcp_tools"], state["mcp"] = extras.connect_mcp(state["config"])
     messages = []
-    if "--continue" in args and SESSION.exists():
-        messages = json.loads(SESSION.read_text())
-        if PROVIDER == "anthropic":  # drop fields only other providers understand
-            for m in messages:
-                for b in m["content"] if isinstance(m["content"], list) else []:
-                    b.pop("extra", None)
+    session = new_session()
+    if "--continue" in flags and saved_sessions():
+        session = saved_sessions()[0]
+        messages = load(session)
     if "-p" in args:  # one-shot mode
         ok = turn(client, messages, " ".join(args[args.index("-p") + 1:]))
         sys.exit(0 if ok else 1)
@@ -332,8 +379,7 @@ def main():
         if prompt == "/help":
             print(HELP)
         elif prompt == "/clear":
-            messages = []
-            SESSION.unlink(missing_ok=True)
+            messages, session = [], new_session()
         elif prompt == "/compact":
             messages = compact(client, messages)
         elif prompt == "/plan":
@@ -349,6 +395,19 @@ def main():
             else:
                 state["role"] = file.read_text() if name else ""
                 print(f"Agent: {name or 'default'}")
+        elif prompt == "/usage":
+            print(f"This run: {state['in']:,} input and {state['out']:,} output tokens")
+        elif prompt == "/model" or prompt.startswith("/model "):
+            MODEL = prompt[7:].strip() or MODEL
+            print(f"Model: {MODEL}")
+        elif prompt == "/resume" or prompt.startswith("/resume "):
+            found, pick = saved_sessions()[:20], prompt[8:].strip()
+            if pick.isdigit() and 0 < int(pick) <= len(found):
+                session = found[int(pick) - 1]
+                messages = load(session)
+                print(f"Resumed: {title(session)}")
+            else:
+                print("\n".join(f"{i}. {f.stem}  {title(f)}" for i, f in enumerate(found, 1)) or "No sessions.")
         elif prompt == "/tasks":
             print(background.summary())
         elif prompt == "/undo":
@@ -356,7 +415,9 @@ def main():
         elif prompt == "/commands":
             print(" ".join(f"/{c.stem}" for c in CWD.glob(".ottai/commands/*.md")) or "No custom commands.")
         elif prompt:
-            if prompt.startswith("/"):
+            if prompt == "/init":
+                prompt = "Explore this project, then write OTTAI.md: purpose, layout, how to build and test, conventions."
+            elif prompt.startswith("/"):
                 name, _, rest = prompt[1:].partition(" ")
                 file = CWD / ".ottai" / "commands" / f"{Path(name).name}.md"
                 if not file.is_file():
@@ -366,7 +427,9 @@ def main():
             turn(client, messages, prompt)
             if state.get("tokens", 0) > COMPACT_AT:
                 messages = compact(client, messages)
-            SESSION.write_text(json.dumps(messages))
+            if messages:
+                SESSIONS.mkdir(parents=True, exist_ok=True)
+                session.write_text(json.dumps(messages))
 
 
 if __name__ == "__main__":

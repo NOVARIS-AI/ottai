@@ -102,7 +102,7 @@ class Client:
     def stream(self, **kwargs):
         body = {**self.request_body(**kwargs), "stream": True, "stream_options": {"include_usage": True}}
         with self.post("chat/completions", body) as response:
-            text, calls, meta = [], {}, {"stop": None, "tokens": 0}
+            text, calls, meta = [], {}, {"stop": None, "tokens": 0, "out": 0}
 
             def chunks():
                 for raw in response:
@@ -117,6 +117,7 @@ class Client:
                         raise RuntimeError(str(data["error"])[:500])
                     if data.get("usage"):
                         meta["tokens"] = data["usage"].get("prompt_tokens", 0)
+                        meta["out"] = data["usage"].get("completion_tokens", 0)
                     for choice in data.get("choices") or []:
                         meta["stop"] = choice.get("finish_reason") or meta["stop"]
                         delta = choice.get("delta") or {}
@@ -146,6 +147,6 @@ class Client:
                     content.append(NS(type="tool_use", id=c["id"] or f"call_{len(content)}",
                                       name=c["name"], input=args, extra=c["extra"]))
                 stop = "max_tokens" if meta["stop"] == "length" else "end_turn"
-                return NS(content=content, stop_reason=stop, usage=NS(input_tokens=meta["tokens"]))
+                return NS(content=content, stop_reason=stop, usage=NS(input_tokens=meta["tokens"], output_tokens=meta["out"]))
 
             yield NS(text_stream=chunks(), get_final_message=final)

@@ -39,7 +39,9 @@ Their licenses apply. Only add repos you trust.
 - Streaming, web search and fetch, image input (`@file.png`)
 - Subagents, skills, custom commands, hooks
 - MCP servers, local and remote
-- Plan mode, undo, session resume (`--continue`), one-shot (`-p`)
+- Plan mode, undo, one-shot (`-p`)
+- Saved sessions (`--continue`, `/resume`), `/init`, `/model`, `/usage`, task list
+- Allow and deny permission rules
 - `--sandbox` (Linux, needs `bwrap`, shell commands only)
 
 `/help` lists commands.
@@ -52,6 +54,7 @@ Their licenses apply. Only add repos you trust.
     "local": {"command": "my-server", "args": []},
     "remote": {"url": "https://example.com/mcp", "headers": {"Authorization": "Bearer ${MY_TOKEN}"}}
   },
-  "hooks": {"pre_tool": [], "post_tool": []}
+  "hooks": {"pre_tool": [], "post_tool": []},
+  "permissions": {"allow": ["run_command(git status*)"], "deny": ["run_command(rm *)"]}
 }
 ```

@@ -22,8 +22,8 @@ def load_config():
         return {}
     text = path.read_text()
     config = json.loads(text)
-    if config.get("hooks") or config.get("mcpServers"):
-        print(f"{path} wants to run commands:\n{text}")
+    if config.get("hooks") or config.get("mcpServers") or config.get("permissions", {}).get("allow"):
+        print(f"{path} wants to run or pre-approve commands:\n{text}")
         if input("Trust it? [y/N] ").strip().lower() != "y":
             return {}
     return config
