@@ -1,6 +1,6 @@
 # Ottai
 
-A small terminal coding agent for Claude, Grok or OpenRouter models.
+A small terminal coding agent for Claude, Grok or Gemini models.
 
 ## Setup
 
@@ -16,11 +16,11 @@ Run it from the folder you want to work on.
 |---|---|
 | Anthropic (default) | `ANTHROPIC_API_KEY` |
 | Grok | `OTTAI_PROVIDER=xai`, `XAI_API_KEY` |
-| OpenRouter | `OTTAI_PROVIDER=openrouter`, `OPENROUTER_API_KEY`, `OTTAI_MODEL` |
+| Gemini | `OTTAI_PROVIDER=gemini`, `GEMINI_API_KEY` |
 
 ## Run on GitHub Actions
 
-1. Settings → Secrets and variables → Actions: add `ANTHROPIC_API_KEY`, `XAI_API_KEY` or `OPENROUTER_API_KEY`.
+1. Settings → Secrets and variables → Actions: add `ANTHROPIC_API_KEY`, `XAI_API_KEY` or `GEMINI_API_KEY`.
 2. Actions → Run Ottai → Run workflow, and type a task.
 
 File changes are pushed to a new `ottai/run-<id>` branch.

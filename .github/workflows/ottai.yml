@@ -7,10 +7,10 @@ on:
         required: true
       provider:
         type: choice
-        options: [anthropic, xai, openrouter]
+        options: [anthropic, xai, gemini]
         default: anthropic
       model:
-        description: Model ID (required for openrouter)
+        description: Model ID (blank uses the default)
         required: false
 
 jobs:
@@ -34,7 +34,7 @@ jobs:
           OTTAI_MODEL: ${{ inputs.model }}
           ANTHROPIC_API_KEY: ${{ inputs.provider == 'anthropic' && secrets.ANTHROPIC_API_KEY || '' }}
           XAI_API_KEY: ${{ inputs.provider == 'xai' && secrets.XAI_API_KEY || '' }}
-          OPENROUTER_API_KEY: ${{ inputs.provider == 'openrouter' && secrets.OPENROUTER_API_KEY || '' }}
+          GEMINI_API_KEY: ${{ inputs.provider == 'gemini' && secrets.GEMINI_API_KEY || '' }}
         run: python3 ottai.py --yes -p "$PROMPT"
       - name: Collect changes
         run: |

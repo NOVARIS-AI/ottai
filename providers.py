@@ -1,4 +1,4 @@
-"""Grok (xAI) and OpenRouter, wrapped to look like the Anthropic client."""
+"""Grok (xAI) and Gemini, wrapped to look like the Anthropic client."""
 import contextlib
 import json
 import os
@@ -8,7 +8,7 @@ from types import SimpleNamespace as NS
 
 PROVIDERS = {  # name: (base URL, key variable, default model)
     "xai": (os.getenv("XAI_BASE_URL", "https://api.grok.com/v1"), "XAI_API_KEY", "grok-4.7"),
-    "openrouter": ("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", ""),
+    "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", "GEMINI_API_KEY", "gemini-3.8-flash"),
 }
 
 
@@ -29,8 +29,11 @@ def to_openai(system, messages):
                 parts.append({"type": "image_url", "image_url": {
                     "url": f"data:{src['media_type']};base64,{src['data']}"}})
             elif kind == "tool_use":
-                calls.append({"id": block["id"], "type": "function", "function": {
-                    "name": block["name"], "arguments": json.dumps(block["input"])}})
+                item = {"id": block["id"], "type": "function", "function": {
+                    "name": block["name"], "arguments": json.dumps(block["input"])}}
+                if "extra" in block:  # Gemini thought signature, must be sent back
+                    item["extra_content"] = block["extra"]
+                calls.append(item)
             elif kind == "tool_result":
                 out.append({"role": "tool", "tool_call_id": block["tool_use_id"],
                             "content": str(block["content"])})
@@ -68,10 +71,21 @@ class Client:
                 data = json.load(r)
             return "\n".join(c["text"] for item in data.get("output", []) if item.get("type") == "message"
                              for c in item.get("content", []) if c.get("type") == "output_text") or "No results."
-        with self.post("chat/completions", {"model": model, "messages": ask,
-                                            "tools": [{"type": "openrouter:web_search"}]}) as r:
-            data = json.load(r)
-        return data["choices"][0]["message"].get("content") or "No results."
+        return self.google_search(model, query)
+
+    def google_search(self, model, query):
+        """Grounding with Google Search uses Gemini's native endpoint."""
+        url = f"{self.url.removesuffix('/openai')}/models/{model}:generateContent"
+        body = {"contents": [{"parts": [{"text": query}]}], "tools": [{"google_search": {}}]}
+        request = urllib.request.Request(
+            url, json.dumps(body).encode(),
+            {"x-goog-api-key": self.key, "Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=600) as response:
+            candidate = (json.load(response).get("candidates") or [{}])[0]
+        text = "".join(p.get("text", "") for p in candidate.get("content", {}).get("parts", []))
+        chunks = candidate.get("groundingMetadata", {}).get("groundingChunks", [])
+        sources = "\n".join(f"{c['web'].get('title', '')}: {c['web']['uri']}" for c in chunks if "web" in c)
+        return f"{text}\n{sources}".strip() or "No results."
 
     def request_body(self, model, max_tokens, system, tools, messages):
         return {"model": model, "max_tokens": max_tokens, "messages": to_openai(system, messages),
@@ -107,7 +121,11 @@ class Client:
                         meta["stop"] = choice.get("finish_reason") or meta["stop"]
                         delta = choice.get("delta") or {}
                         for c in delta.get("tool_calls") or []:
-                            call = calls.setdefault(c.get("index", 0), {"id": "", "name": "", "args": ""})
+                            key = c.get("index", 0)
+                            if key in calls and c.get("id") and calls[key]["id"] != c["id"]:
+                                key = len(calls)
+                            call = calls.setdefault(key, {"id": "", "name": "", "args": "", "extra": None})
+                            call["extra"] = c.get("extra_content") or call["extra"]
                             function = c.get("function") or {}
                             call["id"] = c.get("id") or call["id"]
                             call["name"] = function.get("name") or call["name"]
@@ -125,7 +143,8 @@ class Client:
                         args = json.loads(c["args"] or "{}")
                     except json.JSONDecodeError:
                         args = {}
-                    content.append(NS(type="tool_use", id=c["id"], name=c["name"], input=args))
+                    content.append(NS(type="tool_use", id=c["id"] or f"call_{len(content)}",
+                                      name=c["name"], input=args, extra=c["extra"]))
                 stop = "max_tokens" if meta["stop"] == "length" else "end_turn"
                 return NS(content=content, stop_reason=stop, usage=NS(input_tokens=meta["tokens"]))
 

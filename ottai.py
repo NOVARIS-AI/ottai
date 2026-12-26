@@ -217,7 +217,10 @@ def to_dict(block):
     if block.type == "text":
         return {"type": "text", "text": block.text}
     if block.type == "tool_use":
-        return {"type": "tool_use", "id": block.id, "name": block.name, "input": block.input}
+        item = {"type": "tool_use", "id": block.id, "name": block.name, "input": block.input}
+        if getattr(block, "extra", None):
+            item["extra"] = block.extra
+        return item
     return block.model_dump(exclude_none=True)
 
 
@@ -300,7 +303,7 @@ def turn(client, messages, prompt):
 
 def main():
     if not MODEL:
-        sys.exit("Set OTTAI_MODEL to a model ID from openrouter.ai/models")
+        sys.exit("Set OTTAI_MODEL to a model ID")
     client = anthropic.Anthropic() if PROVIDER == "anthropic" else providers.Client(PROVIDER)
     args = sys.argv[1:]
     flags = args[:args.index("-p")] if "-p" in args else args
@@ -311,6 +314,10 @@ def main():
     messages = []
     if "--continue" in args and SESSION.exists():
         messages = json.loads(SESSION.read_text())
+        if PROVIDER == "anthropic":  # drop fields only other providers understand
+            for m in messages:
+                for b in m["content"] if isinstance(m["content"], list) else []:
+                    b.pop("extra", None)
     if "-p" in args:  # one-shot mode
         ok = turn(client, messages, " ".join(args[args.index("-p") + 1:]))
         sys.exit(0 if ok else 1)

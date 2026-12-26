@@ -10,7 +10,7 @@ tasks = {}
 
 def clean_env():
     """Environment for shell commands, without the model API keys."""
-    hidden = ("ANTHROPIC_API_KEY", "XAI_API_KEY", "OPENROUTER_API_KEY")
+    hidden = ("ANTHROPIC_API_KEY", "XAI_API_KEY", "GEMINI_API_KEY")
     return {k: v for k, v in os.environ.items() if k not in hidden}
 
 
