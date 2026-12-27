@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 
-import ottai_extras as extras
+from . import extras
 
 USER_FILE = Path.home() / ".ottai" / "mcp.json"
 

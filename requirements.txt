@@ -1,5 +1,0 @@
-anthropic
-prompt_toolkit
-rich
-textual
-psutil

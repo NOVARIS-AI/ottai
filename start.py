@@ -22,7 +22,7 @@ def main():
     if not python.exists():
         print("Setting up (first run only)...")
         subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
-    subprocess.run([str(python), "-m", "pip", "install", "-q", "-r", str(HERE / "requirements.txt")], check=True)
+    subprocess.run([str(python), "-m", "pip", "install", "-q", "--upgrade", str(HERE)], check=True)
 
     settings = json.loads(ENV.read_text()) if ENV.exists() else {}
     if not settings:
@@ -37,7 +37,7 @@ def main():
     folder = Path(sys.argv[1] if len(sys.argv) > 1 else Path.home() / "ottai-workspace")
     folder.mkdir(parents=True, exist_ok=True)
     print(f"Working folder: {folder}")
-    command = [str(python), str(HERE / "ottai.py"), "--web", "--lan"]
+    command = [str(python), "-m", "ottai", "--web", "--lan"]
     try:
         sys.exit(subprocess.run(command, cwd=folder, env={**os.environ, **settings}).returncode)
     except KeyboardInterrupt:

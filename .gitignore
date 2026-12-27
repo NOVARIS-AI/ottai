@@ -1,6 +1,7 @@
 __pycache__/
 *.pyc
+*.egg-info/
+build/
 .ottai/
-.ottai_session.json
 .env
 *.zip

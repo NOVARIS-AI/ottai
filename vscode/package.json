@@ -10,7 +10,7 @@
     "commands": [{ "command": "ottai.start", "title": "Ottai: Start" }],
     "configuration": {
       "properties": {
-        "ottai.path": { "type": "string", "scope": "machine", "default": "", "description": "Full path to ottai.py" }
+        "ottai.path": { "type": "string", "scope": "machine", "default": "", "description": "Path to the ottai command, if it is not on PATH" }
       }
     }
   }

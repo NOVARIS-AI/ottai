@@ -26,7 +26,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -r requirements.txt
+      - run: pip install "$GITHUB_WORKSPACE"
       - name: Run Ottai
         env:
           PROMPT: ${{ inputs.prompt }}
@@ -35,7 +35,7 @@ jobs:
           ANTHROPIC_API_KEY: ${{ inputs.provider == 'anthropic' && secrets.ANTHROPIC_API_KEY || '' }}
           XAI_API_KEY: ${{ inputs.provider == 'xai' && secrets.XAI_API_KEY || '' }}
           GEMINI_API_KEY: ${{ inputs.provider == 'gemini' && secrets.GEMINI_API_KEY || '' }}
-        run: python3 ottai.py --yes -p "$PROMPT"
+        run: ottai --yes -p "$PROMPT"
       - name: Collect changes
         run: |
           git add -A

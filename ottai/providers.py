@@ -2,6 +2,7 @@
 import contextlib
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 from types import SimpleNamespace as NS
@@ -70,10 +71,16 @@ class Client:
             f"{self.url}/{path}", json.dumps(body).encode(),
             {"Authorization": f"Bearer {self.key}", "Content-Type": "application/json",
              "User-Agent": "Ottai"})
-        try:
-            return urllib.request.urlopen(request, timeout=600)
-        except urllib.error.HTTPError as e:
-            raise RuntimeError(f"{e.code}: {e.read().decode('utf-8', 'replace')[:500]}")
+        for attempt in range(4):
+            try:
+                return urllib.request.urlopen(request, timeout=600)
+            except urllib.error.HTTPError as e:
+                if e.code not in (429, 500, 502, 503, 529) or attempt == 3:
+                    raise RuntimeError(f"{e.code}: {e.read().decode('utf-8', 'replace')[:500]}")
+            except urllib.error.URLError:
+                if attempt == 3:
+                    raise
+            time.sleep(2 ** attempt)
 
     def search(self, model, query):
         ask = [{"role": "user", "content": f"Search the web and answer with source URLs: {query}"}]

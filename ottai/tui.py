@@ -9,7 +9,7 @@ from textual.app import App
 from textual.binding import Binding
 from textual.widgets import Footer, Input, RichLog, Static
 
-import ui
+from . import ui
 
 
 class Writer(io.TextIOBase):

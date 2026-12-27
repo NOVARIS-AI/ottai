@@ -8,15 +8,20 @@ import secrets
 import socket
 import ssl
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from rich.console import Console
 
-import jarvis
-import ui
+from . import jarvis, three_d
+from . import ui
 
 PAGE = (Path(__file__).parent / "web.html").read_bytes()
+VIEWER = Path(__file__).parent / "vendor" / "model-viewer.min.js"
+CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; "
+       "style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self' blob: data:; "
+       "worker-src blob:; frame-ancestors 'none'; base-uri 'none'")
 TOKEN_FILE = Path.home() / ".ottai" / "web_token"
 
 
@@ -83,6 +88,7 @@ class Session(io.TextIOBase):
 
 
 def server(session, host, port, secret):
+    failures = {}  # address: times of recent wrong tokens
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -92,17 +98,33 @@ def server(session, host, port, secret):
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Security-Policy", CSP)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
             self.end_headers()
             self.wfile.write(body)
 
         def authorized(self):
+            address, now = self.client_address[0], time.time()
+            recent = [t for t in failures.get(address, []) if now - t < 60]
             given = self.headers.get("X-Token", "")
-            return secrets.compare_digest(given.encode(), secret.encode())
+            ok = len(recent) < 20 and secrets.compare_digest(given.encode(), secret.encode())
+            if not ok:
+                recent.append(now)
+            failures[address] = recent[-20:]
+            return ok
 
         def do_GET(self):
             path, _, query = self.path.partition("?")
             if path == "/":
                 return self.reply(200, PAGE, "text/html; charset=utf-8")
+            if path == "/viewer.js":
+                return self.reply(200, VIEWER.read_bytes(), "text/javascript")
+            if path.startswith("/model/") and self.authorized():
+                name = path[len("/model/"):]
+                if any(m["name"] == name for m in three_d.listing(Path.cwd())):
+                    return self.reply(200, (Path.cwd() / "models" / name).read_bytes(), "model/gltf-binary")
+                return self.reply(404, b"{}")
             if path != "/events" or not self.authorized():
                 return self.reply(403, b"{}")
             text_from, _, alerts_from = query.partition(".")
@@ -111,6 +133,7 @@ def server(session, host, port, secret):
             with session.lock:
                 data = {"text": session.text[after:], "next": len(session.text),
                         "busy": session.busy, "question": session.question, "wake": session.wake,
+                        "models": three_d.listing(Path.cwd()),
                         "alerts": session.alerts[seen:], "alert_count": len(session.alerts)}
             self.reply(200, json.dumps(data).encode())
 
@@ -160,6 +183,8 @@ def serve(handle, state, flags):
         return flags[flags.index(name) + 1] if name in flags else default
 
     host = "0.0.0.0" if "--lan" in flags else "127.0.0.1"
+    if "--new-token" in flags:  # disconnects devices that have the old link
+        TOKEN_FILE.unlink(missing_ok=True)
     secret = token()
     session = Session(handle, state)
     jarvis.notify = session.alert

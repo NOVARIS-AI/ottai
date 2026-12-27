@@ -17,9 +17,16 @@
   button { padding: 10px 14px; font-size: 16px; }
   #ask[hidden] { display: none; }
   label { font-size: 13px; }
+  #viewer[hidden] { display: none; }
+  model-viewer { display: block; width: 100%; height: 32dvh; }
+  select { flex: 1; background: #06202c; color: #d6faff; padding: 8px; }
 </style>
 <canvas id="orb" title="Tap to speak"></canvas>
 <div id="status">starting</div>
+<div id="viewer" hidden>
+  <div class="row"><select id="models"></select><button id="close">Hide 3D</button></div>
+  <model-viewer id="model" camera-controls auto-rotate shadow-intensity="1" alt="3D model"></model-viewer>
+</div>
 <pre id="log"></pre>
 <div class="row" id="ask" hidden><b>Allow?</b>
   <button data-a="y">Yes</button><button data-a="a">Always</button><button data-a="n">No</button></div>
@@ -32,6 +39,7 @@
   <label><input type="checkbox" id="wake"> Wake word ("Jarvis" or "Ottai")</label>
   <label><input type="checkbox" id="speak"> Voice replies</label>
 </div>
+<script type="module" src="/viewer.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 if (location.hash) { localStorage.ottai = location.hash.slice(1); history.replaceState(null, "", "/"); }
@@ -109,11 +117,32 @@ window.onSpoken = () => { speaking = false; if ($("wake").checked || Date.now() 
 function hush() { speaking = false; if (native) native.hush(); else speechSynthesis.cancel(); }
 $("mic").onclick = $("orb").onclick = () => listen(true);
 
+let latest = null, blob = "";
+async function showModel(name) {
+  const r = await fetch("/model/" + name, { headers });
+  if (!r.ok) return;
+  URL.revokeObjectURL(blob);
+  blob = URL.createObjectURL(await r.blob());
+  $("model").src = blob;
+  $("viewer").hidden = false;
+}
+$("models").onchange = () => showModel($("models").value);
+$("close").onclick = () => $("viewer").hidden = true;
+function updateModels(list) {
+  const newest = list.at(-1), stamp = newest ? newest.name + newest.time : "";
+  if (stamp === latest) return;
+  const first = latest === null;
+  latest = stamp;
+  $("models").replaceChildren(...list.map(m => new Option(m.name, m.name)));
+  if (newest) { $("models").value = newest.name; if (!first) showModel(newest.name); }
+}
+
 async function poll() {
   try {
     const r = await fetch(`/events?${next}.${seenAlerts || 0}`, { headers });
     if (!r.ok) throw new Error("open the link printed by Ottai");
     const d = await r.json();
+    updateModels(d.models);
     if (d.next < next) { next = 0; seenAlerts = wakeCount = null; $("log").textContent = ""; }
     else {
       next = d.next;

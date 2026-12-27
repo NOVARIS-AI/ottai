@@ -41,6 +41,8 @@ def show(name, detail):
                 console.print(Text(f"{mark} {line}", style=color))
     elif name in ("run_command", "run_background"):
         console.print(Syntax(detail, "bash", word_wrap=True))
+    elif name == "make_3d":
+        console.print(Syntax(detail, "python", word_wrap=True))  # shown in full before approval
     else:
         console.print(Text(detail[:3000] + ("\n… (truncated)" if len(detail) > 3000 else "")))
 

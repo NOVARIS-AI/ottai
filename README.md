@@ -22,9 +22,9 @@ to talk (`pip install pynput`).
 ## Setup
 
 ```bash
-pip install -r requirements.txt
+pip install .
 export ANTHROPIC_API_KEY=your-key
-python3 ottai.py
+ottai
 ```
 
 Run it from the folder you want to work on.
@@ -37,7 +37,7 @@ Run it from the folder you want to work on.
 
 ## Web app and voice
 
-`python3 ottai.py --web` prints a private link. Add `--lan` to reach it from other
+`ottai --web` prints a private link. Add `--lan` to reach it from other
 devices on your network, and `--cert cert.pem --key key.pem` for HTTPS, which phone
 microphones require. A tunnel such as Tailscale also works for HTTPS.
 
@@ -45,7 +45,7 @@ The computer running Ottai does the work; other devices are remote controls.
 
 ## Screen control
 
-`pip install pyautogui pillow`, then `python3 ottai.py --computer` (add `--web` for voice).
+`pip install pyautogui pillow`, then `ottai --computer` (add `--web` for voice).
 Every action asks first. Move the mouse into a screen corner to abort.
 
 ## Services
@@ -94,3 +94,18 @@ Their licenses apply. Only add repos you trust.
   "permissions": {"allow": ["run_command(git status*)"], "deny": ["run_command(rm *)"]}
 }
 ```
+
+## 3D generation
+
+Install [Blender](https://www.blender.org) so `blender` is on PATH, then ask for a model
+("make a low-poly rocket"). Ottai writes a Blender script, shows it for approval, and saves
+`.glb` or `.stl` files in `models/`. The web app and Android app show `.glb` files in a 3D viewer.
+
+## Development
+
+```bash
+pip install -e ".[dev]"
+pytest
+```
+
+See [SECURITY.md](SECURITY.md) before using `--lan`.
