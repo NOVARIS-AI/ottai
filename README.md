@@ -2,6 +2,23 @@
 
 A small terminal coding agent for Claude, Grok or Gemini models.
 
+## Quick start
+
+```bash
+python start.py
+```
+
+It installs everything, asks for your API key once, and prints the link for the web app.
+
+**Android:** download `ottai.apk` from the repo's `apk-latest` release, install it, and paste the link.
+The phone and computer must be on the same network (or use a tunnel). The wake word works while the app is open.
+
+## Assistant features
+
+3D display, wake word ("Jarvis" or "Ottai"), voice replies, memory (`/memory`, `/forget`),
+reminders, system status and `/briefing`. With `--computer`: on-screen pointing, and Ctrl+Space
+to talk (`pip install pynput`).
+
 ## Setup
 
 ```bash

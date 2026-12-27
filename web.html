@@ -4,88 +4,165 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>Ottai</title>
 <style>
-  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
-  body { margin: 0; display: flex; flex-direction: column; height: 100dvh; }
-  pre { flex: 1; overflow: auto; margin: 0; padding: 12px; white-space: pre-wrap; word-break: break-word; }
-  .row { display: flex; gap: 8px; padding: 8px 12px; align-items: center; }
+  :root { color-scheme: dark; font-family: ui-monospace, monospace; --c: #38e8ff; }
+  body { margin: 0; display: flex; flex-direction: column; height: 100dvh; color: #d6faff;
+         background: radial-gradient(circle at 50% 20%, #0b2533, #02070b 70%); }
+  canvas { width: 100%; height: 34dvh; flex: none; cursor: pointer; }
+  #status { text-align: center; color: var(--c); letter-spacing: .3em; text-transform: uppercase; font-size: 12px; }
+  pre { flex: 1; overflow: auto; margin: 8px 12px; padding: 10px; white-space: pre-wrap; word-break: break-word;
+        border: 1px solid #38e8ff44; border-radius: 8px; background: #02101899; }
+  .row { display: flex; gap: 8px; padding: 4px 12px; align-items: center; flex-wrap: wrap; }
   input[type=text] { flex: 1; min-width: 0; padding: 10px; font-size: 16px; }
+  input[type=text], button { background: #06202c; color: #d6faff; border: 1px solid #38e8ff66; border-radius: 8px; }
   button { padding: 10px 14px; font-size: 16px; }
   #ask[hidden] { display: none; }
+  label { font-size: 13px; }
 </style>
+<canvas id="orb" title="Tap to speak"></canvas>
+<div id="status">starting</div>
 <pre id="log"></pre>
-<div class="row" id="ask" hidden><b id="q"></b>
+<div class="row" id="ask" hidden><b>Allow?</b>
   <button data-a="y">Yes</button><button data-a="a">Always</button><button data-a="n">No</button></div>
 <div class="row">
-  <button id="mic" title="Speak">🎤</button>
+  <button id="mic">🎤</button>
   <input type="text" id="text" placeholder="Task or /help">
   <button id="send">Send</button><button id="stop">Stop</button>
 </div>
-<div class="row"><label><input type="checkbox" id="speak"> Read replies aloud</label><span id="status"></span></div>
+<div class="row">
+  <label><input type="checkbox" id="wake"> Wake word ("Jarvis" or "Ottai")</label>
+  <label><input type="checkbox" id="speak"> Voice replies</label>
+</div>
 <script>
 const $ = id => document.getElementById(id);
 if (location.hash) { localStorage.ottai = location.hash.slice(1); history.replaceState(null, "", "/"); }
 const headers = { "X-Token": localStorage.ottai || "" };
 const post = (path, text = "") => fetch(path, { method: "POST", headers, body: JSON.stringify({ text }) });
-let next = 0, asking = false, busy = false, spoken = "";
+const native = window.OttaiNative;  // set by the Android app
+const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+let next = 0, seenAlerts = null, wakeCount = null, asking = false, busy = false, reply = "";
+let listening = false, speaking = false, awaiting = 0, listener = null, problem = "";
+for (const id of ["wake", "speak"]) {
+  $(id).checked = localStorage[id] === "1";
+  $(id).onchange = () => { localStorage[id] = $(id).checked ? "1" : ""; if (id === "wake") $(id).checked ? listen() : quiet(); };
+}
 
-function submit() {
-  const text = $("text").value.trim();
+function submit(text = $("text").value.trim()) {
   if (!text || busy) return;
   $("text").value = "";
   post("/send", text);
 }
-$("send").onclick = submit;
+$("send").onclick = () => submit();
 $("text").onkeydown = e => { if (e.key === "Enter") submit(); };
-$("stop").onclick = () => { speechSynthesis.cancel(); post("/stop"); };
+$("stop").onclick = () => { hush(); post("/stop"); };
 document.querySelectorAll("[data-a]").forEach(b => b.onclick = () => post("/answer", b.dataset.a));
+
+function heard(said, direct) {
+  const clean = said.trim();
+  let word = clean.toLowerCase().replace(/[.!?,]/g, "");
+  const woke = word.match(/\b(jarvis|ottai|otter eye|o tie)\b\s*(.*)/);
+  if (!direct && !woke && Date.now() > awaiting) return;  // not talking to us
+  const command = woke ? clean.slice(clean.toLowerCase().search(woke[1]) + woke[1].length).replace(/^[\s,.!]+/, "") : clean;
+  word = command.toLowerCase().replace(/[.!?,]/g, "");
+  if (woke && !command) { awaiting = Date.now() + 8000; return say("Yes?"); }
+  awaiting = 0;
+  if (word === "stop") { hush(); return post("/stop"); }
+  if (asking) {  // only an exact word answers a permission question
+    if (word === "yes") post("/answer", "y");
+    else if (word === "no") post("/answer", "n");
+    return;
+  }
+  submit(command);
+}
+
+let direct = false;
+function listen(tapped = false) {
+  direct = tapped;
+  if (tapped) hush();
+  if (speaking || (listening && !tapped)) return;
+  if (native) return native.listen();
+  if (!Recognition || !isSecureContext) { problem = "no microphone here: use keyboard dictation"; return; }
+  if (listener) { listener.onend = null; listener.abort(); }
+  listener = new Recognition();
+  listener.lang = navigator.language;
+  listener.onstart = () => window.onListen(true);
+  listener.onend = () => window.onListen(false);
+  listener.onerror = e => { if (e.error === "not-allowed") { $("wake").checked = false; problem = "microphone blocked"; } };
+  listener.onresult = e => window.onHeard(e.results[0][0].transcript);
+  listener.start();
+}
+function quiet() { if (native) native.cancel(); else if (listener) listener.abort(); }
+window.onHeard = said => heard(said, direct);
+window.onListen = on => {
+  listening = on;
+  if (!on) { direct = false; if ($("wake").checked && !speaking) setTimeout(listen, 400); }
+};
+function say(text) {
+  quiet();  // never listen to our own voice
+  speaking = true;
+  if (native) return native.speak(text);
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.onend = u.onerror = () => window.onSpoken();
+  speechSynthesis.speak(u);
+}
+window.onSpoken = () => { speaking = false; if ($("wake").checked || Date.now() < awaiting) setTimeout(() => listen(), 200); };
+function hush() { speaking = false; if (native) native.hush(); else speechSynthesis.cancel(); }
+$("mic").onclick = $("orb").onclick = () => listen(true);
 
 async function poll() {
   try {
-    const r = await fetch("/events?" + next, { headers });
-    if (!r.ok) throw new Error("Open the link printed by Ottai");
+    const r = await fetch(`/events?${next}.${seenAlerts || 0}`, { headers });
+    if (!r.ok) throw new Error("open the link printed by Ottai");
     const d = await r.json();
-    if (d.next < next) { next = 0; $("log").textContent = ""; }
+    if (d.next < next) { next = 0; seenAlerts = wakeCount = null; $("log").textContent = ""; }
     else {
       next = d.next;
-      if (d.text) { $("log").textContent += d.text; $("log").scrollTop = $("log").scrollHeight; spoken += d.text; }
+      if (d.text) { $("log").textContent += d.text; $("log").scrollTop = $("log").scrollHeight; reply += d.text; }
+      if (seenAlerts !== null) d.alerts.forEach(a => say("Reminder. " + a));
+      seenAlerts = d.alert_count;
+      if (wakeCount !== null && d.wake > wakeCount) listen(true);
+      wakeCount = d.wake;
     }
-    if (d.question && !asking && $("speak").checked) say("Permission needed. Say yes or no.");
+    if (d.question && !asking && $("speak").checked) { awaiting = Date.now() + 30000; say("Permission needed. Yes or no?"); }
     asking = !!d.question;
     $("ask").hidden = !asking;
-    $("q").textContent = d.question ? "Allow?" : "";
-    if (busy && !d.busy && $("speak").checked) say(spoken.replace(/^> .*$/gm, "").slice(-600));
-    if (!d.busy) spoken = "";
+    if (busy && !d.busy && $("speak").checked) say(reply.replace(/^> .*$/gm, "").slice(-600));
+    if (!d.busy) reply = "";
     busy = d.busy;
-    $("status").textContent = busy ? "Working…" : "Ready";
+    $("status").textContent = asking ? "awaiting permission" : speaking ? "speaking" : listening ? "listening"
+      : busy ? "working" : problem || "online";
   } catch (e) { $("status").textContent = e.message; }
-  setTimeout(poll, 700);
+  setTimeout(poll, 600);
 }
-function say(text) { speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(text)); }
 
-const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-$("mic").onclick = () => {
-  if (!Recognition || !isSecureContext) {
-    $("status").textContent = "No microphone here: use your keyboard's dictation key.";
-    return;
+// 3D particle sphere with orbit rings, drawn on a 2D canvas (no libraries, works offline)
+const canvas = $("orb"), g = canvas.getContext("2d"), points = [];
+for (let i = 0; i < 700; i++) {
+  const y = 1 - 2 * (i + .5) / 700, r = Math.sqrt(1 - y * y), a = i * 2.39996;
+  points.push([r * Math.cos(a), y, r * Math.sin(a), 1]);
+}
+for (let ring = 0; ring < 3; ring++) for (let i = 0; i < 140; i++) {
+  const a = i / 140 * 2 * Math.PI, x = 1.45 * Math.cos(a), z = 1.45 * Math.sin(a), tilt = (ring - 1) * .9;
+  points.push([x, z * Math.sin(tilt), z * Math.cos(tilt), .5]);
+}
+let angle = 0, energy = 0;
+function draw(t) {
+  const w = canvas.width = canvas.clientWidth, h = canvas.height = canvas.clientHeight;
+  const target = speaking ? 1 : listening ? .7 : busy ? .5 : .1;
+  energy += (target - energy) * .05;
+  angle += .004 + energy * .02;
+  const color = asking ? "255,190,60" : listening ? "120,255,170" : "56,232,255";
+  const size = Math.min(w, h) * .31;
+  for (const [x, y, z, weight] of points) {
+    const pulse = 1 + energy * .18 * Math.sin(t / 120 + y * 7 + x * 5);
+    const rx = x * Math.cos(angle) - z * Math.sin(angle), rz = x * Math.sin(angle) + z * Math.cos(angle);
+    const depth = 3 / (3 - rz * pulse);
+    g.fillStyle = `rgba(${color},${Math.max(.08, (rz + 1.5) / 2.5) * weight})`;
+    g.fillRect(w / 2 + rx * pulse * size * depth, h / 2 + y * pulse * size * depth, 2 * depth, 2 * depth);
   }
-  speechSynthesis.cancel();
-  const listener = new Recognition();
-  listener.lang = navigator.language;
-  listener.onstart = () => $("mic").textContent = "🔴";
-  listener.onend = () => $("mic").textContent = "🎤";
-  listener.onresult = e => {
-    const heard = e.results[0][0].transcript.trim();
-    const word = heard.toLowerCase().replace(/[.!]/g, "");
-    if (word === "stop") return post("/stop");
-    if (asking) {  // only an exact word answers a permission question
-      if (word === "yes") post("/answer", "y");
-      else if (word === "no") post("/answer", "n");
-      return;
-    }
-    $("text").value = heard;
-    submit();
-  };
-  listener.start();
-};
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+if ($("wake").checked) listen();
 poll();
 </script>

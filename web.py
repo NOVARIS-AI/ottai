@@ -13,6 +13,7 @@ from pathlib import Path
 
 from rich.console import Console
 
+import jarvis
 import ui
 
 PAGE = (Path(__file__).parent / "web.html").read_bytes()
@@ -33,6 +34,7 @@ class Session(io.TextIOBase):
     def __init__(self, handle, state):
         self.handle, self.state = handle, state
         self.text, self.busy, self.question = "", False, None
+        self.alerts, self.wake = [], 0
         self.answers, self.lock = queue.Queue(), threading.Lock()
 
     def write(self, text):
@@ -45,6 +47,11 @@ class Session(io.TextIOBase):
         answer = self.answers.get()
         self.question = None
         return answer
+
+    def alert(self, message):
+        with self.lock:
+            self.alerts.append(message)
+            self.text += f"\n[reminder] {message}\n"
 
     def send(self, prompt):
         with self.lock:
@@ -98,10 +105,13 @@ def server(session, host, port, secret):
                 return self.reply(200, PAGE, "text/html; charset=utf-8")
             if path != "/events" or not self.authorized():
                 return self.reply(403, b"{}")
-            after = int(query) if query.isdigit() else 0
+            text_from, _, alerts_from = query.partition(".")
+            after = int(text_from) if text_from.isdigit() else 0
+            seen = int(alerts_from) if alerts_from.isdigit() else 0
             with session.lock:
                 data = {"text": session.text[after:], "next": len(session.text),
-                        "busy": session.busy, "question": session.question}
+                        "busy": session.busy, "question": session.question, "wake": session.wake,
+                        "alerts": session.alerts[seen:], "alert_count": len(session.alerts)}
             self.reply(200, json.dumps(data).encode())
 
         def do_POST(self):
@@ -131,13 +141,31 @@ def lan_address():
             return "127.0.0.1"
 
 
+def hotkey(session):
+    """Ctrl+Space anywhere on this computer makes the open web page start listening."""
+    try:
+        from pynput import keyboard
+
+        def wake():
+            session.wake += 1
+
+        keyboard.GlobalHotKeys({"<ctrl>+<space>": wake}).start()
+        print("Ctrl+Space starts voice input while the web page is open.")
+    except Exception as e:  # not installed, or no desktop session
+        print(f"Global hotkey unavailable: {e}")
+
+
 def serve(handle, state, flags):
     def option(name, default=None):
         return flags[flags.index(name) + 1] if name in flags else default
 
     host = "0.0.0.0" if "--lan" in flags else "127.0.0.1"
     secret = token()
-    httpd = server(Session(handle, state), host, int(option("--port", 8765)), secret)
+    session = Session(handle, state)
+    jarvis.notify = session.alert
+    if "--computer" in flags:
+        hotkey(session)
+    httpd = server(session, host, int(option("--port", 8765)), secret)
     scheme = "http"
     if option("--cert"):
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

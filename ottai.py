@@ -15,6 +15,7 @@ import anthropic
 import background
 import catalog
 import computer
+import jarvis
 import ottai_extras as extras
 import permissions
 import providers
@@ -29,7 +30,7 @@ SESSIONS = CWD / ".ottai" / "sessions"
 COMPACT_AT = 120_000  # input tokens
 SKIP = {"node_modules", "venv", "__pycache__"}
 HELP = ("/help  /clear  /compact  /plan  /undo  /commands  /agents  /agent <name>  /tasks  /exit\n"
-        "/init  /model <id>  /usage  /resume [number]  /mcp\n"
+        "/init  /model <id>  /usage  /resume [number]  /mcp  /briefing  /memory  /forget\n"
         "@image.png or @file.pdf attaches a file. End a line with \\ to continue it.\n"
         "Ctrl+C (Esc with --tui) stops the current task.")
 
@@ -60,6 +61,9 @@ TOOLS = READ_TOOLS + [
     tool("run_command", "Run a shell command.", "command"),
     tool("task", "Delegate research to a read-only subagent. Several calls in one reply run in parallel. "
                  "agent is a custom agent name, or empty.", "prompt", "agent"),
+    tool("remember", "Save a lasting fact about the user or their preferences.", "fact"),
+    tool("remind", "Remind the user after some minutes.", "minutes", "message"),
+    tool("system_status", "Time, CPU, memory, disk and battery of this computer."),
     tool("delegate", "Give a self-contained job to a subagent that can edit files and run commands. "
                      "agent is a custom agent name, or empty.", "prompt", "agent"),
     tool("web_fetch", "Fetch a web page as text.", "url"),
@@ -84,6 +88,8 @@ def system_prompt():
         found = re.search(r"^description:[ \t]*(?:[>|]-?\s*)?(.+)", body, re.M)
         about = (found.group(1) if found else body.strip().split("\n")[0])[:200]
         text += f"\nSkill at {skill.relative_to(CWD)}: {about} (read it when relevant)"
+    if jarvis.recall():
+        text += f"\nRemembered about the user:\n{jarvis.recall()}"
     agents = [a.stem for a in CWD.glob(".ottai/agents/*.md")]
     if agents:
         text += f"\nCustom subagents: {', '.join(agents)}"
@@ -209,6 +215,12 @@ def run_tool(client, name, args, preapproved=False):
         return background.check(args["id"])
     if name == "stop_task":
         return background.stop(args["id"])
+    if name == "remember":
+        return jarvis.remember(args["fact"]) if approve(name, args["fact"]) else "User denied this action."
+    if name == "remind":
+        return jarvis.remind(args["minutes"], args["message"])
+    if name == "system_status":
+        return jarvis.status()
     if name == "screenshot":
         return computer.run(name, args) if approve(name, "Send a picture of the screen to the model") else "User denied this action."
     if name == "web_fetch":
@@ -426,6 +438,11 @@ def handle(client, chat, prompt):
             print("\n".join(f"{i}. {f.stem}  {title(f)}" for i, f in enumerate(found, 1)) or "No sessions.")
     elif prompt == "/mcp" or prompt.startswith("/mcp "):
         catalog.command(state, prompt[5:].strip())
+    elif prompt == "/memory":
+        print(jarvis.recall() or "Nothing remembered yet.")
+    elif prompt == "/forget":
+        jarvis.MEMORY.unlink(missing_ok=True)
+        print("Memory cleared.")
     elif prompt == "/tasks":
         print(background.summary())
     elif prompt == "/undo":
@@ -433,7 +450,10 @@ def handle(client, chat, prompt):
     elif prompt == "/commands":
         print(" ".join(f"/{c.stem}" for c in CWD.glob(".ottai/commands/*.md")) or "No custom commands.")
     elif prompt:
-        if prompt == "/init":
+        if prompt == "/briefing":
+            prompt = ("Give me a short spoken-style briefing: system status, anything you remember that matters today, "
+                      "the state of this project, and today's top technology headlines.")
+        elif prompt == "/init":
             prompt = "Explore this project, then write OTTAI.md: purpose, layout, how to build and test, conventions."
         elif prompt.startswith("/"):
             name, _, rest = prompt[1:].partition(" ")

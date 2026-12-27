@@ -1,8 +1,10 @@
 """Screen, mouse and keyboard control (--computer). Needs a desktop session."""
 import base64
 import io
+import subprocess
+import sys
 
-TOOL_NAMES = ("screenshot", "click", "type_text", "press_keys", "scroll")
+TOOL_NAMES = ("screenshot", "click", "type_text", "press_keys", "scroll", "point")
 _scale = 1.0
 
 
@@ -18,8 +20,20 @@ TOOLS = [
           x="integer", y="integer", button="string", double="boolean"),
     _spec("type_text", "Type ASCII text at the cursor.", ("text",), text="string"),
     _spec("press_keys", "Press a key or combination, such as enter or ctrl+s.", ("keys",), keys="string"),
+    _spec("point", "Show the user where something is, without clicking.", ("x", "y", "label"),
+          x="integer", y="integer", label="string"),
     _spec("scroll", "Scroll; positive is up.", ("amount",), amount="integer"),
 ]
+
+
+# A small always-on-top marker that closes itself after a few seconds.
+MARKER = """
+import sys, tkinter as tk
+x, y, label = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+root = tk.Tk(); root.overrideredirect(True); root.attributes("-topmost", True)
+tk.Label(root, text="\\u25c9 " + label, bg="#04121a", fg="#38e8ff", font=("Arial", 14, "bold"), padx=8, pady=4).pack()
+root.geometry(f"+{max(x - 10, 0)}+{max(y - 15, 0)}"); root.after(5000, root.destroy); root.mainloop()
+"""
 
 
 def gui():
@@ -51,6 +65,9 @@ def run(name, args):
         g.write(args["text"], interval=0.01)
     elif name == "press_keys":
         g.hotkey(*args["keys"].lower().split("+"))
+    elif name == "point":
+        where = [str(int(args["x"] * _scale)), str(int(args["y"] * _scale)), str(args["label"])[:80]]
+        subprocess.Popen([sys.executable, "-c", MARKER, *where])
     elif name == "scroll":
         g.scroll(args["amount"])
     return "Done."
