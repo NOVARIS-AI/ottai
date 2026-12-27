@@ -10,7 +10,7 @@ from rich.syntax import Syntax
 from rich.text import Text
 
 console = Console()
-COMMANDS = ["/help", "/clear", "/compact", "/plan", "/undo", "/commands", "/agents", "/agent", "/tasks", "/init", "/model", "/usage", "/resume", "/exit"]
+COMMANDS = ["/help", "/clear", "/compact", "/plan", "/undo", "/commands", "/agents", "/agent", "/tasks", "/init", "/model", "/usage", "/resume", "/mcp", "/exit"]
 _session = None
 
 

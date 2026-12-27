@@ -19,7 +19,7 @@ def to_openai(system, messages):
         if isinstance(content, str):
             out.append({"role": role, "content": content})
             continue
-        parts, calls = [], []
+        parts, calls, shots = [], [], []
         for block in content:
             kind = block["type"]
             if kind == "text":
@@ -37,8 +37,15 @@ def to_openai(system, messages):
                     item["extra_content"] = block["extra"]
                 calls.append(item)
             elif kind == "tool_result":
-                out.append({"role": "tool", "tool_call_id": block["tool_use_id"],
-                            "content": str(block["content"])})
+                result = block["content"]
+                if isinstance(result, list):  # tool messages hold text only; send images after
+                    for item in result:
+                        if item["type"] == "image":
+                            src = item["source"]
+                            shots.append({"type": "image_url", "image_url": {
+                                "url": f"data:{src['media_type']};base64,{src['data']}"}})
+                    result = "\n".join(i["text"] for i in result if i["type"] == "text")
+                out.append({"role": "tool", "tool_call_id": block["tool_use_id"], "content": str(result)})
         if role == "assistant":
             item = {"role": role, "content": "".join(p["text"] for p in parts) or None}
             if calls:
@@ -46,6 +53,8 @@ def to_openai(system, messages):
             out.append(item)
         elif parts:
             out.append({"role": role, "content": parts})
+        if shots:
+            out.append({"role": "user", "content": shots})
     return out
 
 

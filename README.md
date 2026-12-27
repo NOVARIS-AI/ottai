@@ -18,6 +18,24 @@ Run it from the folder you want to work on.
 | Grok | `OTTAI_PROVIDER=xai`, `XAI_API_KEY` |
 | Gemini | `OTTAI_PROVIDER=gemini`, `GEMINI_API_KEY` |
 
+## Web app and voice
+
+`python3 ottai.py --web` prints a private link. Add `--lan` to reach it from other
+devices on your network, and `--cert cert.pem --key key.pem` for HTTPS, which phone
+microphones require. A tunnel such as Tailscale also works for HTTPS.
+
+The computer running Ottai does the work; other devices are remote controls.
+
+## Screen control
+
+`pip install pyautogui pillow`, then `python3 ottai.py --computer` (add `--web` for voice).
+Every action asks first. Move the mouse into a screen corner to abort.
+
+## Services
+
+`/mcp` lists 20 services; `/mcp add notion` connects one. Login services open a browser
+on the computer running Ottai. GitHub needs `GITHUB_TOKEN`.
+
 ## Run on GitHub Actions
 
 1. Settings → Secrets and variables → Actions: add `ANTHROPIC_API_KEY`, `XAI_API_KEY` or `GEMINI_API_KEY`.

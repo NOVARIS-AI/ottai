@@ -13,6 +13,8 @@ from pathlib import Path
 import anthropic
 
 import background
+import catalog
+import computer
 import ottai_extras as extras
 import permissions
 import providers
@@ -27,7 +29,7 @@ SESSIONS = CWD / ".ottai" / "sessions"
 COMPACT_AT = 120_000  # input tokens
 SKIP = {"node_modules", "venv", "__pycache__"}
 HELP = ("/help  /clear  /compact  /plan  /undo  /commands  /agents  /agent <name>  /tasks  /exit\n"
-        "/init  /model <id>  /usage  /resume [number]\n"
+        "/init  /model <id>  /usage  /resume [number]  /mcp\n"
         "@image.png or @file.pdf attaches a file. End a line with \\ to continue it.\n"
         "Ctrl+C (Esc with --tui) stops the current task.")
 
@@ -162,6 +164,8 @@ def use_tool(client, name, args):
         raise RuntimeError(error)
     output = run_tool(client, name, args, verdict == "allow")
     error = extras.run_hooks(state["config"], "post_tool", name, args)
+    if error and isinstance(output, list):
+        return output + [{"type": "text", "text": error}]
     return f"{output}\n{error}" if error else output
 
 
@@ -205,6 +209,8 @@ def run_tool(client, name, args, preapproved=False):
         return background.check(args["id"])
     if name == "stop_task":
         return background.stop(args["id"])
+    if name == "screenshot":
+        return computer.run(name, args) if approve(name, "Send a picture of the screen to the model") else "User denied this action."
     if name == "web_fetch":
         return extras.web_fetch(args["url"]) if approve(name, args["url"]) else "User denied this action."
     if state["plan"]:
@@ -214,6 +220,10 @@ def run_tool(client, name, args, preapproved=False):
         if not approve(name, json.dumps(args)):
             return "User denied this action."
         return server.call(remote, args)
+    if name in computer.TOOL_NAMES:
+        if not approve(name, json.dumps(args)):
+            return "User denied this action."
+        return computer.run(name, args)
     if name == "edit_file":
         path = Path(args["path"])
         text = path.read_text()
@@ -307,6 +317,8 @@ def agent(client, messages, tools, role="", quiet=False):
         else:
             results = [call(client, b, cut_off) for b in calls]
         if results:
+            if any(isinstance(r["content"], list) for r in results):
+                computer.prune(messages)
             messages.append({"role": "user", "content": results})
         elif reply.stop_reason != "pause_turn":
             if not quiet:
@@ -412,6 +424,8 @@ def handle(client, chat, prompt):
             print(f"Resumed: {title(chat['session'])}")
         else:
             print("\n".join(f"{i}. {f.stem}  {title(f)}" for i, f in enumerate(found, 1)) or "No sessions.")
+    elif prompt == "/mcp" or prompt.startswith("/mcp "):
+        catalog.command(state, prompt[5:].strip())
     elif prompt == "/tasks":
         print(background.summary())
     elif prompt == "/undo":
@@ -448,6 +462,11 @@ def main():
     state["yes"] = "--yes" in flags
     state["config"] = extras.load_config()
     state["mcp_tools"], state["mcp"] = extras.connect_mcp(state["config"])
+    catalog.connect(state, catalog.enabled())
+    if "--computer" in flags:
+        if state["yes"]:
+            sys.exit("--computer cannot be combined with --yes")
+        TOOLS.extend(computer.TOOLS)
     messages = []
     session = new_session()
     if "--continue" in flags and saved_sessions():
@@ -457,6 +476,10 @@ def main():
         ok = turn(client, messages, " ".join(args[args.index("-p") + 1:]))
         sys.exit(0 if ok else 1)
     chat = {"messages": messages, "session": session}
+    if "--web" in flags:
+        import web
+        web.serve(lambda p: handle(client, chat, p), state, flags)
+        return
     if "--tui" in flags:
         import tui
         tui.OttaiApp(lambda p: handle(client, chat, p), state, f"Ottai ({MODEL})").run()

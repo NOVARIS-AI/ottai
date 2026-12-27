@@ -1,0 +1,91 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Ottai</title>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+  body { margin: 0; display: flex; flex-direction: column; height: 100dvh; }
+  pre { flex: 1; overflow: auto; margin: 0; padding: 12px; white-space: pre-wrap; word-break: break-word; }
+  .row { display: flex; gap: 8px; padding: 8px 12px; align-items: center; }
+  input[type=text] { flex: 1; min-width: 0; padding: 10px; font-size: 16px; }
+  button { padding: 10px 14px; font-size: 16px; }
+  #ask[hidden] { display: none; }
+</style>
+<pre id="log"></pre>
+<div class="row" id="ask" hidden><b id="q"></b>
+  <button data-a="y">Yes</button><button data-a="a">Always</button><button data-a="n">No</button></div>
+<div class="row">
+  <button id="mic" title="Speak">🎤</button>
+  <input type="text" id="text" placeholder="Task or /help">
+  <button id="send">Send</button><button id="stop">Stop</button>
+</div>
+<div class="row"><label><input type="checkbox" id="speak"> Read replies aloud</label><span id="status"></span></div>
+<script>
+const $ = id => document.getElementById(id);
+if (location.hash) { localStorage.ottai = location.hash.slice(1); history.replaceState(null, "", "/"); }
+const headers = { "X-Token": localStorage.ottai || "" };
+const post = (path, text = "") => fetch(path, { method: "POST", headers, body: JSON.stringify({ text }) });
+let next = 0, asking = false, busy = false, spoken = "";
+
+function submit() {
+  const text = $("text").value.trim();
+  if (!text || busy) return;
+  $("text").value = "";
+  post("/send", text);
+}
+$("send").onclick = submit;
+$("text").onkeydown = e => { if (e.key === "Enter") submit(); };
+$("stop").onclick = () => { speechSynthesis.cancel(); post("/stop"); };
+document.querySelectorAll("[data-a]").forEach(b => b.onclick = () => post("/answer", b.dataset.a));
+
+async function poll() {
+  try {
+    const r = await fetch("/events?" + next, { headers });
+    if (!r.ok) throw new Error("Open the link printed by Ottai");
+    const d = await r.json();
+    if (d.next < next) { next = 0; $("log").textContent = ""; }
+    else {
+      next = d.next;
+      if (d.text) { $("log").textContent += d.text; $("log").scrollTop = $("log").scrollHeight; spoken += d.text; }
+    }
+    if (d.question && !asking && $("speak").checked) say("Permission needed. Say yes or no.");
+    asking = !!d.question;
+    $("ask").hidden = !asking;
+    $("q").textContent = d.question ? "Allow?" : "";
+    if (busy && !d.busy && $("speak").checked) say(spoken.replace(/^> .*$/gm, "").slice(-600));
+    if (!d.busy) spoken = "";
+    busy = d.busy;
+    $("status").textContent = busy ? "Working…" : "Ready";
+  } catch (e) { $("status").textContent = e.message; }
+  setTimeout(poll, 700);
+}
+function say(text) { speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(text)); }
+
+const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+$("mic").onclick = () => {
+  if (!Recognition || !isSecureContext) {
+    $("status").textContent = "No microphone here: use your keyboard's dictation key.";
+    return;
+  }
+  speechSynthesis.cancel();
+  const listener = new Recognition();
+  listener.lang = navigator.language;
+  listener.onstart = () => $("mic").textContent = "🔴";
+  listener.onend = () => $("mic").textContent = "🎤";
+  listener.onresult = e => {
+    const heard = e.results[0][0].transcript.trim();
+    const word = heard.toLowerCase().replace(/[.!]/g, "");
+    if (word === "stop") return post("/stop");
+    if (asking) {  // only an exact word answers a permission question
+      if (word === "yes") post("/answer", "y");
+      else if (word === "no") post("/answer", "n");
+      return;
+    }
+    $("text").value = heard;
+    submit();
+  };
+  listener.start();
+};
+poll();
+</script>
