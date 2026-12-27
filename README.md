@@ -2,7 +2,16 @@
 
 A small terminal coding agent for Claude, Grok or Gemini models.
 
-## Quick start
+## Download
+
+Get the file for your computer from the `desktop-latest` release, open it, and finish setup in the
+browser: pick a provider and paste an API key. Nothing else to install. The files are not code-signed,
+so Windows and macOS will warn you. `--reset` shows setup again.
+
+Built in: simple 3D models, slideshow and title videos, and AI video with a Gemini key (billed by Google).
+Blender is only needed for detailed 3D.
+
+## From source
 
 ```bash
 python start.py

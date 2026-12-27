@@ -7,7 +7,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import background, computer, extras, jarvis, permissions, providers, snapshots, three_d, ui
+from . import background, computer, extras, jarvis, media, permissions, providers, snapshots, three_d, ui
 
 PROVIDER = os.getenv("OTTAI_PROVIDER", "anthropic")
 MODEL = os.getenv("OTTAI_MODEL") or (
@@ -43,6 +43,14 @@ TOOLS = READ_TOOLS + [
     tool("make_3d", "Create a 3D model with a Blender Python (bpy) script. The scene starts empty; "
                     "only build objects and materials, export is automatic. name ends in .glb or .stl.",
          "name", "script"),
+    tool("make_shapes", "Build a simple 3D model, no Blender needed. shapes is a JSON list of "
+                        '{"type": "box|sphere|cylinder|cone", "size": [x,y,z], "position": [x,y,z], "color": "#rrggbb"}. '
+                        "Y is up. name ends in .glb.", "name", "shapes"),
+    tool("make_video", "Make a slideshow or title video. scenes is a JSON list of "
+                       '{"text": "...", "seconds": 3, "image": "optional/path.png", "background": "#rrggbb"}. '
+                       "name ends in .mp4.", "name", "scenes"),
+    tool("generate_video", "AI video from a description, using the user's paid Gemini key. name ends in .mp4.",
+         "name", "prompt"),
     tool("remember", "Save a lasting fact about the user or their preferences.", "fact"),
     tool("remind", "Remind the user after some minutes.", "minutes", "message"),
     tool("system_status", "Time, CPU, memory, disk and battery of this computer."),
@@ -109,6 +117,9 @@ def allowed(name, detail):
 
 
 def ask(name, detail):
+    if name == "generate_video":  # costs money: ask every time, never unattended
+        ui.show(name, detail)
+        return not state["yes"] and ui.ask("Allow? [y]es / [N]o: ").strip().lower() in ("y", "a")
     if state["yes"]:  # unattended: approve actions, never sensitive reads
         ui.show(name, detail)
         return name != "read_sensitive"
@@ -141,6 +152,11 @@ def undo():
         else:
             path.write_bytes(data)
         print(f"Restored {path}")
+
+
+def args_in_order(name, args):
+    second = {"make_shapes": "shapes", "make_video": "scenes", "generate_video": "prompt"}[name]
+    return args["name"], args[second]
 
 
 def use_tool(client, name, args):
@@ -214,6 +230,11 @@ def run_tool(client, name, args, preapproved=False):
         if not approve(name, json.dumps(args)):
             return "User denied this action."
         return server.call(remote, args)
+    if name in ("make_shapes", "make_video", "generate_video"):
+        note = " (billed to your Gemini key)" if name == "generate_video" else ""
+        if not approve(name, "\n".join(args.values()) + note):
+            return "User denied this action."
+        return getattr(media, name)(CWD, *args_in_order(name, args))
     if name == "make_3d":
         if not approve(name, f'{args["name"]}\n{args["script"]}'):
             return "User denied this action."

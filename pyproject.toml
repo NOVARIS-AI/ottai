@@ -8,14 +8,15 @@ version = "1.0.0"
 description = "Voice-enabled coding agent and assistant"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["anthropic", "prompt_toolkit", "rich", "textual", "psutil"]
+dependencies = ["anthropic", "prompt_toolkit", "rich", "textual", "psutil", "pillow>=10.1", "imageio-ffmpeg", "segno"]
 
 [project.optional-dependencies]
-desktop = ["pyautogui", "pillow", "pynput"]
+desktop = ["pyautogui", "pynput"]
 dev = ["pytest"]
 
 [project.scripts]
 ottai = "ottai.cli:main"
+ottai-app = "ottai.app:main"
 
 [tool.setuptools]
 packages = ["ottai"]

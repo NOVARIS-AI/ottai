@@ -1,0 +1,50 @@
+name: Build desktop app
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [ottai/**, pyproject.toml, .github/workflows/desktop.yml]
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-latest, asset: ottai-windows.exe, built: ottai.exe}
+          - {os: macos-latest, asset: ottai-macos-arm64, built: ottai}
+          - {os: ubuntu-22.04, asset: ottai-linux-x64, built: ottai}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ".[desktop]" pyinstaller
+      - shell: bash
+        run: |
+          echo 'from ottai.app import main; main()' > launch.py
+          pyinstaller --onefile --name ottai --collect-all ottai --collect-all imageio_ffmpeg \
+            --collect-all textual --collect-all rich --collect-all anthropic --collect-submodules pynput launch.py
+          ./dist/${{ matrix.built }} --selftest
+          cp dist/${{ matrix.built }} ${{ matrix.asset }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release view desktop-latest >/dev/null 2>&1 || gh release create desktop-latest --prerelease --title "Ottai desktop" --notes "Latest unsigned build."
+          gh release upload desktop-latest ottai-* --clobber

@@ -67,7 +67,8 @@ def run(name, args):
         g.hotkey(*args["keys"].lower().split("+"))
     elif name == "point":
         where = [str(int(args["x"] * _scale)), str(int(args["y"] * _scale)), str(args["label"])[:80]]
-        subprocess.Popen([sys.executable, "-c", MARKER, *where])
+        prefix = ["--marker"] if getattr(sys, "frozen", False) else ["-c", MARKER]  # packaged app
+        subprocess.Popen([sys.executable, *prefix, *where])
     elif name == "scroll":
         g.scroll(args["amount"])
     return "Done."

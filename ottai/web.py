@@ -9,18 +9,19 @@ import socket
 import ssl
 import threading
 import time
+import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from rich.console import Console
 
-from . import jarvis, three_d
+from . import jarvis, media
 from . import ui
 
 PAGE = (Path(__file__).parent / "web.html").read_bytes()
 VIEWER = Path(__file__).parent / "vendor" / "model-viewer.min.js"
 CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; "
-       "style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self' blob: data:; "
+       "style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src blob:; connect-src 'self' blob: data:; "
        "worker-src blob:; frame-ancestors 'none'; base-uri 'none'")
 TOKEN_FILE = Path.home() / ".ottai" / "web_token"
 
@@ -122,8 +123,9 @@ def server(session, host, port, secret):
                 return self.reply(200, VIEWER.read_bytes(), "text/javascript")
             if path.startswith("/model/") and self.authorized():
                 name = path[len("/model/"):]
-                if any(m["name"] == name for m in three_d.listing(Path.cwd())):
-                    return self.reply(200, (Path.cwd() / "models" / name).read_bytes(), "model/gltf-binary")
+                if any(m["name"] == name for m in media.listing(Path.cwd())):
+                    folder, kind = ("videos", "video/mp4") if name.endswith(".mp4") else ("models", "model/gltf-binary")
+                    return self.reply(200, (Path.cwd() / folder / name).read_bytes(), kind)
                 return self.reply(404, b"{}")
             if path != "/events" or not self.authorized():
                 return self.reply(403, b"{}")
@@ -133,7 +135,7 @@ def server(session, host, port, secret):
             with session.lock:
                 data = {"text": session.text[after:], "next": len(session.text),
                         "busy": session.busy, "question": session.question, "wake": session.wake,
-                        "models": three_d.listing(Path.cwd()),
+                        "models": media.listing(Path.cwd()),
                         "alerts": session.alerts[seen:], "alert_count": len(session.alerts)}
             self.reply(200, json.dumps(data).encode())
 
@@ -198,7 +200,17 @@ def serve(handle, state, flags):
         httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
         scheme = "https"
     shown = lan_address() if "--lan" in flags else "127.0.0.1"
-    print(f"Open {scheme}://{shown}:{httpd.server_port}/#{secret}\nKeep this link private. Ctrl+C quits.")
+    link = f"{scheme}://{shown}:{httpd.server_port}/#{secret}"
+    print(f"Open {link}\nKeep this link private. Ctrl+C quits.")
+    if "--lan" in flags:
+        try:
+            import segno
+            print("Scan with your phone:")
+            segno.make(link).terminal(compact=True)
+        except Exception:  # a console that cannot draw the code still has the link
+            pass
+    if "--open" in flags:
+        webbrowser.open(f"{scheme}://127.0.0.1:{httpd.server_port}/#{secret}")
     if "--lan" in flags and scheme == "http":
         print("Plain HTTP: use only on a network you trust. Phone microphones need HTTPS.")
     with contextlib.suppress(KeyboardInterrupt):
