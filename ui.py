@@ -26,6 +26,10 @@ def read_prompt(plan, agent):
     return _session.prompt(f"\n{label}> ")
 
 
+def ask(question):
+    return input(question)
+
+
 def show(name, detail):
     console.print(Text(f"\n● {name}", style="bold cyan"))
     if "\n--- old\n" in detail:

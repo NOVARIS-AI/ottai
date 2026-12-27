@@ -16,6 +16,7 @@ import background
 import ottai_extras as extras
 import permissions
 import providers
+import snapshots
 import ui
 
 PROVIDER = os.getenv("OTTAI_PROVIDER", "anthropic")
@@ -27,7 +28,8 @@ COMPACT_AT = 120_000  # input tokens
 SKIP = {"node_modules", "venv", "__pycache__"}
 HELP = ("/help  /clear  /compact  /plan  /undo  /commands  /agents  /agent <name>  /tasks  /exit\n"
         "/init  /model <id>  /usage  /resume [number]\n"
-        "@image.png attaches an image. Ctrl+C stops the current task.")
+        "@image.png or @file.pdf attaches a file. End a line with \\ to continue it.\n"
+        "Ctrl+C (Esc with --tui) stops the current task.")
 
 
 def tool(name, description, *params):
@@ -56,6 +58,8 @@ TOOLS = READ_TOOLS + [
     tool("run_command", "Run a shell command.", "command"),
     tool("task", "Delegate research to a read-only subagent. Several calls in one reply run in parallel. "
                  "agent is a custom agent name, or empty.", "prompt", "agent"),
+    tool("delegate", "Give a self-contained job to a subagent that can edit files and run commands. "
+                     "agent is a custom agent name, or empty.", "prompt", "agent"),
     tool("web_fetch", "Fetch a web page as text.", "url"),
     tool("run_background", "Start a long-running shell command, such as a dev server.", "command"),
     tool("check_task", "Status and recent output of a background task.", "id"),
@@ -64,7 +68,7 @@ TOOLS = READ_TOOLS + [
     if PROVIDER == "anthropic" else tool("web_search", "Search the web.", "query"),
 ]
 
-state = {"plan": False, "always": set(), "config": {}, "mcp": {}, "undo": [], "sandbox": False, "role": "", "yes": False, "in": 0, "out": 0}
+state = {"plan": False, "always": set(), "config": {}, "mcp": {}, "mcp_tools": [], "undo": [], "sandbox": False, "role": "", "yes": False, "in": 0, "out": 0, "cancel": False}
 ask_lock = threading.Lock()
 
 
@@ -122,20 +126,26 @@ def ask(name, detail):
         ui.show(name, detail)
         return True
     ui.show(name, detail)
-    answer = input("Allow? [y]es / [a]lways / [N]o: ").strip().lower()
+    answer = ui.ask("Allow? [y]es / [a]lways / [N]o: ").strip().lower()
     if answer == "a":
         state["always"].add(name)
     return answer in ("y", "a")
 
 
 def checkpoint(path):
-    state["undo"][-1].append((path, path.read_bytes() if path.exists() else None))
+    state["undo"][-1]["files"].append((path, path.read_bytes() if path.exists() else None))
 
 
 def undo():
     if not state["undo"]:
         return print("Nothing to undo.")
-    for path, data in reversed(state["undo"].pop()):
+    record = state["undo"].pop()
+    handled = set()
+    if record["before"] and record["after"]:
+        handled = snapshots.restore(record["before"], record["after"])
+    for path, data in reversed(record["files"]):  # files git ignores
+        if path in handled:
+            continue
         if data is None:
             path.unlink(missing_ok=True)
         else:
@@ -179,12 +189,15 @@ def run_tool(client, name, args, preapproved=False):
         return "\n".join(str(p.relative_to(CWD)) for p in project_files(args["pattern"])[:500]) or "No files."
     if name == "search":
         return search(args["pattern"])
-    if name == "task":
+    if name in ("task", "delegate"):
         sub = [{"role": "user", "content": args["prompt"]}]
         role = ""
         if args.get("agent"):
             role = (CWD / ".ottai" / "agents" / f'{Path(args["agent"]).name}.md').read_text()
-        return agent(client, sub, READ_TOOLS, role, quiet=True) or "No answer."
+        tools = READ_TOOLS
+        if name == "delegate":  # everything except further delegation
+            tools = [t for t in TOOLS + state["mcp_tools"] if t["name"] not in ("task", "delegate")]
+        return agent(client, sub, tools, role, quiet=True) or "No answer."
 
     if name == "web_search":
         return client.search(MODEL, args["query"])
@@ -230,6 +243,7 @@ def run_tool(client, name, args, preapproved=False):
         if state["sandbox"]:
             command = extras.sandboxed(command, CWD)
         r = subprocess.run(command, shell=not state["sandbox"], env=background.clean_env(), capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL,
                            errors="replace", timeout=120)
         return f"exit {r.returncode}\n{r.stdout}{r.stderr}"[-20_000:]
     raise ValueError(f"Unknown tool: {name}")
@@ -246,7 +260,13 @@ def to_dict(block):
     return block.model_dump(exclude_none=True)
 
 
+def check_cancel():
+    if state["cancel"]:
+        raise KeyboardInterrupt
+
+
 def call(client, block, cut_off):
+    check_cancel()
     try:
         if cut_off:
             raise ValueError("Reply was cut off; use a smaller step.")
@@ -265,6 +285,7 @@ def agent(client, messages, tools, role="", quiet=False):
             with client.messages.stream(model=MODEL, max_tokens=16000, system=system,
                                         tools=tools, messages=messages) as stream:
                 for chunk in stream.text_stream:
+                    check_cancel()
                     spin.stop()
                     if not quiet:
                         print(chunk, end="", flush=True)
@@ -311,7 +332,9 @@ def compact(client, messages):
 def turn(client, messages, prompt):
     start = len(messages)
     messages.append({"role": "user", "content": extras.with_images(prompt)})
-    state["undo"].append([])
+    record = {"files": [], "before": None if state["yes"] else snapshots.take(), "after": None}
+    state["undo"].append(record)
+    state["cancel"] = False
     try:
         agent(client, messages, TOOLS + state["mcp_tools"], state["role"])
     except (KeyboardInterrupt, EOFError):
@@ -322,6 +345,9 @@ def turn(client, messages, prompt):
         del messages[start:]
         print(f"\nError: {e}")
         return False
+    finally:
+        if record["before"]:
+            record["after"] = snapshots.take()
     return True
 
 
@@ -349,8 +375,70 @@ def title(path):
     return " ".join(first.split())[:60]
 
 
-def main():
+def handle(client, chat, prompt):
+    """Run one command or task. Returns False to quit."""
     global MODEL
+    if prompt in ("/exit", "exit", "quit"):
+        return False
+    if prompt == "/help":
+        print(HELP)
+    elif prompt == "/clear":
+        chat["messages"], chat["session"] = [], new_session()
+    elif prompt == "/compact":
+        chat["messages"] = compact(client, chat["messages"])
+    elif prompt == "/plan":
+        state["plan"] = not state["plan"]
+        print(f"Plan mode {'on' if state['plan'] else 'off'}")
+    elif prompt == "/agents":
+        print(" ".join(sorted(a.stem for a in CWD.glob(".ottai/agents/*.md"))) or "Run install.py first.")
+    elif prompt == "/agent" or prompt.startswith("/agent "):
+        name = Path(prompt[7:].strip()).name
+        file = CWD / ".ottai" / "agents" / f"{name}.md"
+        if name and not file.is_file():
+            print("Unknown agent.")
+        else:
+            state["role"] = file.read_text() if name else ""
+            print(f"Agent: {name or 'default'}")
+    elif prompt == "/usage":
+        print(f"This run: {state['in']:,} input and {state['out']:,} output tokens")
+    elif prompt == "/model" or prompt.startswith("/model "):
+        MODEL = prompt[7:].strip() or MODEL
+        print(f"Model: {MODEL}")
+    elif prompt == "/resume" or prompt.startswith("/resume "):
+        found, pick = saved_sessions()[:20], prompt[8:].strip()
+        if pick.isdigit() and 0 < int(pick) <= len(found):
+            chat["session"] = found[int(pick) - 1]
+            chat["messages"] = load(chat["session"])
+            print(f"Resumed: {title(chat['session'])}")
+        else:
+            print("\n".join(f"{i}. {f.stem}  {title(f)}" for i, f in enumerate(found, 1)) or "No sessions.")
+    elif prompt == "/tasks":
+        print(background.summary())
+    elif prompt == "/undo":
+        undo()
+    elif prompt == "/commands":
+        print(" ".join(f"/{c.stem}" for c in CWD.glob(".ottai/commands/*.md")) or "No custom commands.")
+    elif prompt:
+        if prompt == "/init":
+            prompt = "Explore this project, then write OTTAI.md: purpose, layout, how to build and test, conventions."
+        elif prompt.startswith("/"):
+            name, _, rest = prompt[1:].partition(" ")
+            file = CWD / ".ottai" / "commands" / f"{Path(name).name}.md"
+            if not file.is_file():
+                print("Unknown command.")
+                return True
+            prompt = file.read_text().replace("$ARGUMENTS", rest)
+        turn(client, chat["messages"], prompt)
+        if state.get("tokens", 0) > COMPACT_AT:
+            chat["messages"] = compact(client, chat["messages"])
+        if chat["messages"]:
+            SESSIONS.mkdir(parents=True, exist_ok=True)
+            (SESSIONS / ".gitignore").write_text("*\n")
+            chat["session"].write_text(json.dumps(chat["messages"]))
+    return True
+
+
+def main():
     if not MODEL:
         sys.exit("Set OTTAI_MODEL to a model ID")
     client = anthropic.Anthropic() if PROVIDER == "anthropic" else providers.Client(PROVIDER)
@@ -368,68 +456,21 @@ def main():
     if "-p" in args:  # one-shot mode
         ok = turn(client, messages, " ".join(args[args.index("-p") + 1:]))
         sys.exit(0 if ok else 1)
+    chat = {"messages": messages, "session": session}
+    if "--tui" in flags:
+        import tui
+        tui.OttaiApp(lambda p: handle(client, chat, p), state, f"Ottai ({MODEL})").run()
+        return
     print(f"Ottai ({MODEL}). /help for commands.")
     while True:
         try:
-            prompt = ui.read_prompt(state["plan"], state["role"] and "[agent]").strip()
+            prompt = ui.read_prompt(state["plan"], state["role"] and "[agent]")
+            while prompt.endswith("\\"):
+                prompt = prompt[:-1] + "\n" + ui.ask("... ")
         except (EOFError, KeyboardInterrupt):
             break
-        if prompt in ("/exit", "exit", "quit"):
+        if not handle(client, chat, prompt.strip()):
             break
-        if prompt == "/help":
-            print(HELP)
-        elif prompt == "/clear":
-            messages, session = [], new_session()
-        elif prompt == "/compact":
-            messages = compact(client, messages)
-        elif prompt == "/plan":
-            state["plan"] = not state["plan"]
-            print(f"Plan mode {'on' if state['plan'] else 'off'}")
-        elif prompt == "/agents":
-            print(" ".join(sorted(a.stem for a in CWD.glob(".ottai/agents/*.md"))) or "Run install.py first.")
-        elif prompt == "/agent" or prompt.startswith("/agent "):
-            name = Path(prompt[7:].strip()).name
-            file = CWD / ".ottai" / "agents" / f"{name}.md"
-            if name and not file.is_file():
-                print("Unknown agent.")
-            else:
-                state["role"] = file.read_text() if name else ""
-                print(f"Agent: {name or 'default'}")
-        elif prompt == "/usage":
-            print(f"This run: {state['in']:,} input and {state['out']:,} output tokens")
-        elif prompt == "/model" or prompt.startswith("/model "):
-            MODEL = prompt[7:].strip() or MODEL
-            print(f"Model: {MODEL}")
-        elif prompt == "/resume" or prompt.startswith("/resume "):
-            found, pick = saved_sessions()[:20], prompt[8:].strip()
-            if pick.isdigit() and 0 < int(pick) <= len(found):
-                session = found[int(pick) - 1]
-                messages = load(session)
-                print(f"Resumed: {title(session)}")
-            else:
-                print("\n".join(f"{i}. {f.stem}  {title(f)}" for i, f in enumerate(found, 1)) or "No sessions.")
-        elif prompt == "/tasks":
-            print(background.summary())
-        elif prompt == "/undo":
-            undo()
-        elif prompt == "/commands":
-            print(" ".join(f"/{c.stem}" for c in CWD.glob(".ottai/commands/*.md")) or "No custom commands.")
-        elif prompt:
-            if prompt == "/init":
-                prompt = "Explore this project, then write OTTAI.md: purpose, layout, how to build and test, conventions."
-            elif prompt.startswith("/"):
-                name, _, rest = prompt[1:].partition(" ")
-                file = CWD / ".ottai" / "commands" / f"{Path(name).name}.md"
-                if not file.is_file():
-                    print("Unknown command.")
-                    continue
-                prompt = file.read_text().replace("$ARGUMENTS", rest)
-            turn(client, messages, prompt)
-            if state.get("tokens", 0) > COMPACT_AT:
-                messages = compact(client, messages)
-            if messages:
-                SESSIONS.mkdir(parents=True, exist_ok=True)
-                session.write_text(json.dumps(messages))
 
 
 if __name__ == "__main__":

@@ -36,13 +36,14 @@ Their licenses apply. Only add repos you trust.
 ## Features
 
 - File tools, shell commands and background tasks, with permission prompts
-- Streaming, web search and fetch, image input (`@file.png`)
-- Subagents, skills, custom commands, hooks
-- MCP servers, local and remote
-- Plan mode, undo, one-shot (`-p`)
+- Streaming, web search and fetch, image and PDF input (`@file.png`, `@file.pdf`; PDF is Anthropic only)
+- Full-screen interface (`--tui`)
+- Subagents (read-only and editing), skills, custom commands, hooks
+- MCP servers, local and remote (`"oauth": true` for browser login)
+- Plan mode, undo (including shell command changes, needs git), one-shot (`-p`)
 - Saved sessions (`--continue`, `/resume`), `/init`, `/model`, `/usage`, task list
 - Allow and deny permission rules
-- `--sandbox` (Linux, needs `bwrap`, shell commands only)
+- `--sandbox` (Linux with `bwrap`, or macOS; shell commands only)
 
 `/help` lists commands.
 

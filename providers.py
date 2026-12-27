@@ -28,6 +28,8 @@ def to_openai(system, messages):
                 src = block["source"]
                 parts.append({"type": "image_url", "image_url": {
                     "url": f"data:{src['media_type']};base64,{src['data']}"}})
+            elif kind == "document":
+                raise RuntimeError("PDF input works with Anthropic models only. Use /clear to continue.")
             elif kind == "tool_use":
                 item = {"id": block["id"], "type": "function", "function": {
                     "name": block["name"], "arguments": json.dumps(block["input"])}}

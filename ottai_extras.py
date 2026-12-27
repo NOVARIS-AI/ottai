@@ -7,9 +7,13 @@ import queue
 import re
 import shutil
 import subprocess
+import sys
 import threading
+import urllib.error
 import urllib.request
 from pathlib import Path
+
+import oauth
 
 DIR = Path(".ottai")
 IMAGES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
@@ -98,12 +102,12 @@ class MCPServer:
 
 
 class HTTPServer(MCPServer):
-    """Remote MCP over Streamable HTTP. Token headers only, no OAuth."""
+    """Remote MCP over Streamable HTTP, with token headers or OAuth."""
 
     def __init__(self, spec):
         self.url, self.next_id, self.session = spec["url"], 0, None
         self.headers = {k: os.path.expandvars(v) for k, v in spec.get("headers", {}).items()}
-        self.version = None
+        self.version, self.spec = None, spec
         result = self.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
                                              "clientInfo": {"name": "ottai", "version": "1"}})
         self.version = result.get("protocolVersion")
@@ -117,7 +121,24 @@ class HTTPServer(MCPServer):
         if self.version:
             headers["MCP-Protocol-Version"] = self.version
         body = json.dumps({"jsonrpc": "2.0", **message}).encode()
-        response = urllib.request.urlopen(urllib.request.Request(self.url, body, headers), timeout=60)
+        use_oauth = self.spec.get("oauth")
+
+        def send(token):
+            if token:
+                headers["Authorization"] = f"Bearer {token}"
+            return urllib.request.urlopen(urllib.request.Request(self.url, body, headers), timeout=60)
+
+        try:
+            response = send(oauth.stored(self.url) if use_oauth else None)
+        except urllib.error.HTTPError as e:
+            if e.code != 401 or not use_oauth:
+                raise
+            token = oauth.refresh(self.url)
+            if not token:
+                if not sys.stdin.isatty():
+                    raise RuntimeError("Login needed: run Ottai in a terminal once.")
+                token = oauth.login(self.url, self.spec, e.headers.get("WWW-Authenticate", ""))
+            response = send(token)
         self.session = response.headers.get("Mcp-Session-Id") or self.session
         return response
 
@@ -167,11 +188,15 @@ def web_fetch(url):
 
 
 def with_images(prompt):
-    """Turn @file.png mentions into image blocks."""
+    """Turn @file.png and @file.pdf mentions into content blocks."""
     blocks = []
     for name in re.findall(r"@(\S+)", prompt):
         path = Path(name)
-        if path.suffix.lower() in IMAGES and path.is_file():
+        if path.suffix.lower() == ".pdf" and path.is_file():
+            data = base64.b64encode(path.read_bytes()).decode()
+            blocks.append({"type": "document", "source": {
+                "type": "base64", "media_type": "application/pdf", "data": data}})
+        elif path.suffix.lower() in IMAGES and path.is_file():
             data = base64.b64encode(path.read_bytes()).decode()
             blocks.append({"type": "image", "source": {
                 "type": "base64", "media_type": IMAGES[path.suffix.lower()], "data": data}})
@@ -179,9 +204,13 @@ def with_images(prompt):
 
 
 def sandboxed(command, cwd):
-    """Linux bubblewrap: read-only system, writable project, no network."""
+    """Read-only system, writable project, no network. Linux or macOS."""
+    if sys.platform == "darwin":
+        profile = ('(version 1)(allow default)(deny network*)(deny file-write*)'
+                   f'(allow file-write* (subpath {json.dumps(str(cwd))}) (subpath "/private/tmp") (literal "/dev/null"))')
+        return ["sandbox-exec", "-p", profile, "sh", "-c", command]
     if not shutil.which("bwrap"):
-        raise RuntimeError("Sandbox needs bubblewrap (bwrap), Linux only.")
+        raise RuntimeError("Sandbox needs bubblewrap (bwrap) on Linux; Windows is not supported.")
     return ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
             "--bind", str(cwd), str(cwd), "--chdir", str(cwd), "--unshare-net",
             "--die-with-parent", "sh", "-c", command]
